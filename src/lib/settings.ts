@@ -87,10 +87,10 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-// SSR getSnapshot — returns defaults so server-rendered HTML matches client
-// on first paint before hydration reads localStorage.
+// Must return a stable reference. Spreading a new object every call trips
+// React 19's "getServerSnapshot should be cached" infinite-loop guard.
 function getServerSnapshot(): SettingsState {
-  return { ...DEFAULTS };
+  return DEFAULTS;
 }
 
 /**
