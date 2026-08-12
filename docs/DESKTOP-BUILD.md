@@ -121,10 +121,9 @@ Create `.env` (Vite) if desired:
 
 ```bash
 VITE_ADE_API_URL=http://127.0.0.1:8787
-VITE_ENTITLEMENTS_VERIFY_SECRET=dev-only-change-me
 ```
 
-Must match ade-api `ENTITLEMENTS_SIGNING_SECRET` in dev.
+HMAC signing stays on ade-api (`ENTITLEMENTS_SIGNING_SECRET`). The desktop app never ships a verify secret.
 
 ---
 

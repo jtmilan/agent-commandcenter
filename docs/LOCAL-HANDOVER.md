@@ -65,22 +65,15 @@ npm run dev
 # → http://127.0.0.1:8787/health
 ```
 
-**Smoke API:**
+**Smoke API** (ade-api `ALLOW_DEV_AUTH=1` only — the desktop app must **not** mint these role strings as bearers):
 
 ```bash
 curl -s http://127.0.0.1:8787/health | jq .
 curl -s http://127.0.0.1:8787/v1/entitlements \
   -H 'Authorization: Bearer operator' | jq '.entitlements.planId, .sig[0:16]'
-curl -s -X POST http://127.0.0.1:8787/v1/checkout \
-  -H 'Authorization: Bearer operator' -H 'Content-Type: application/json' \
-  -d '{"planId":"pro"}' | jq .
 ```
 
-| Bearer | Persona |
-|--------|---------|
-| `admin` | Admin console APIs |
-| `operator` / `dev` | Operator (default desktop) |
-| `viewer` | Read-only |
+Desktop boot with no session bearer stays on the **free** tier. Persona (Operator / Admin / Viewer) is a view switch, not an Authorization header.
 
 ---
 

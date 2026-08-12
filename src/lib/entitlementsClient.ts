@@ -102,9 +102,9 @@ export function setApiBase(url: string) {
 
 export function getBearer(): string {
   try {
-    return localStorage.getItem(BEARER_KEY) ?? "operator";
+    return localStorage.getItem(BEARER_KEY)?.trim() ?? "";
   } catch {
-    return "operator";
+    return "";
   }
 }
 
@@ -232,7 +232,18 @@ export async function refreshEntitlementsFromApi(opts?: {
   baseUrl?: string;
 }): Promise<LocalEntitlements> {
   const base = opts?.baseUrl ?? getApiBase();
-  const bearer = opts?.bearer ?? getBearer();
+  const bearer = (opts?.bearer ?? getBearer()).trim();
+
+  if (!bearer) {
+    const fallback = freeEntitlements();
+    saveEntitlements(fallback);
+    publishStatus({
+      kind: "system",
+      message: "no session bearer — using free tier",
+      source: "operator",
+    });
+    return fallback;
+  }
 
   try {
     const res = await fetch(`${base}/v1/entitlements`, {
@@ -321,9 +332,10 @@ export async function refreshEntitlementsFromApi(opts?: {
  */
 export function entitlementsProofHeaders(e: LocalEntitlements): Record<string, string> {
   const headers: Record<string, string> = {
-    Authorization: `Bearer ${getBearer()}`,
     "Content-Type": "application/json",
   };
+  const bearer = getBearer();
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
   if (e.sig) headers["X-Ade-Entitlements-Sig"] = e.sig;
   if (e.payloadJson) headers["X-Ade-Entitlements-Payload"] = e.payloadJson;
   return headers;

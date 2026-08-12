@@ -8,7 +8,7 @@ Implements the roadmap’s **immediate top 5** after mock build path v1.
 | **2** | Worktree destroy wired to close dialog | Done (async confirm → kill job → path-scoped destroy) |
 | **3** | Status bus from host (exit / needs_input / tool_fail) | Done (`subscribeHostEvents` → panes + Timeline) |
 | **4** | ade-api Checkout + HMAC webhook + signed `/entitlements` | Done (verify route + mock checkout applies plan) |
-| **5** | Soft-gates from signed blob | Done (`refreshEntitlementsFromApi` + Web Crypto HMAC) |
+| **5** | Soft-gates from signed blob | Done (`refreshEntitlementsFromApi`; server-asserted, no client HMAC) |
 
 ---
 
@@ -74,8 +74,8 @@ Feature flags on plans now include `feature.broadcast`, `feature.runbook`, `feat
 | Piece | Path |
 |-------|------|
 | Client | [`src/lib/entitlementsClient.ts`](../src/lib/entitlementsClient.ts) |
-| Verify | Web Crypto HMAC-SHA256 vs `VITE_ENTITLEMENTS_VERIFY_SECRET` (default `dev-only-change-me`) |
-| Refresh | On persona change + window focus |
+| Trust | Server-asserted `verified`; client stores `payloadJson`+`sig` but does not MAC |
+| Refresh | On window focus (persona is view-only and does not mint a bearer) |
 | UI | SoftGateModal → `startCheckout` opens system browser URL |
 
 Sources: `demo` \| `api` \| `api_unverified` \| `cache`.  
@@ -95,7 +95,6 @@ Env (desktop / Vite):
 
 ```bash
 VITE_ADE_API_URL=http://127.0.0.1:8787
-VITE_ENTITLEMENTS_VERIFY_SECRET=dev-only-change-me
 ```
 
 ---

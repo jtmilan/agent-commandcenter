@@ -9,6 +9,7 @@ import { describe, it, expect } from "vitest";
 import {
   canUse,
   demoEntitlements,
+  getBearer,
   spendHandoffCredit,
   grantWelcomeCredits,
   entitlementsLabel,
@@ -91,6 +92,12 @@ describe("canUse — desired fail-closed contract", () => {
     const e = demoEntitlements();
     expect(e.planId).toBe("free");
     expect(canUse(e, "mcp_export").ok).toBe(false);
+  });
+
+  it("getBearer never invents a default persona role token", () => {
+    expect(getBearer()).not.toBe("operator");
+    expect(getBearer()).not.toBe("admin");
+    expect(getBearer()).not.toBe("viewer");
   });
 });
 

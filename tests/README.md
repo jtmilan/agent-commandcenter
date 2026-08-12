@@ -61,8 +61,8 @@ retries, increase timeouts blindly, or `sleep` your way to green.
 
 ## Build script note
 
-`build:web` runs `vite build` only (no database migrations). Lane R will
-later flip Tauri's `beforeBuildCommand` from `build` to `build:web` so desktop
-builds do not accidentally apply live Postgres migrations on every developer
-machine. Until then, `build` keeps its existing `vite build && db:migrate`
-chain for backwards compatibility.
+`build:web` runs `vite build` only (no database migrations). Tauri
+`beforeBuildCommand` already runs `scripts/build-desktop-dist.mjs`, which
+calls `build:web`. Do not point it at `npm run build` — that still chains
+`db:migrate` and can apply live Postgres migrations from a laptop
+`DATABASE_URL`.

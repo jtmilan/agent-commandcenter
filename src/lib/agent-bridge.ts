@@ -503,6 +503,7 @@ function scheduleMockLifecycle(job: SpawnJob) {
         harness: job.harness,
         message: `PTY running job=${job.jobId} pid=${job.pid} (${job.host})`,
         source: src,
+        pid: job.pid,
         meta: { pid: job.pid },
       });
     }, 400),
