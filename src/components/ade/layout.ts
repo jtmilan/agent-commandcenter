@@ -24,7 +24,9 @@
 
 import type { Pane, PaneStatus, Role, Workspace } from "./types";
 
-export const FOCUS_CAP = 4; // max non-pin tiles fully open at once
+// Operator preference (2026-08-04): fleets up to 8 auto-tile fully; only
+// larger fleets overflow into the stack strip.
+export const FOCUS_CAP = 8; // max non-pin tiles fully open at once
 
 export type LayoutBand = "pin" | "focus" | "stack";
 

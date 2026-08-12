@@ -1,6 +1,23 @@
 /**
- * Subscription + growth model (product mock) for Agent Command Center / ADE.
- * Real billing lives in ade-api; this is the client contract.
+ * Subscription + growth model for Agent Command Center / ADE.
+ *
+ * Trust model (2026-08-06 — lane S):
+ *   - This file declares the CLIENT CONTRACT: plan tiers, feature flags,
+ *     limits, credit wallet shape, and the `DEMO_SUBSCRIPTION` snapshot used
+ *     to render the billing UI when ade-api is unreachable.
+ *   - Real billing lives in ade-api (Stripe, coupons, ledger, webhooks).
+ *   - Credit balances in localStorage (`LocalEntitlements.credits`) are
+ *     OPTIMISTIC CACHE pending server confirmation: when a user spends a
+ *     handoff or grants welcome credits, the client updates the cached value
+ *     immediately for snappy UX, but ade-api is the source of truth. The
+ *     next `refreshEntitlementsFromApi` call reconciles any divergence — if
+ *     the server reports a different balance, the server's value wins.
+ *     Never display the cached balance as authoritative; show a "pending"
+ *     indicator when an optimistic update has not yet been confirmed.
+ *   - `DEMO_SUBSCRIPTION` is for UI scaffolding only — it is never used as
+ *     an entitlement assertion. Signed-out users get `freeEntitlements()`
+ *     (from entitlementsClient), not this Pro-shaped demo.
+ *
  * Growth: coupons, credits, campaigns — see docs/GROWTH-ENGAGEMENT-API.md
  */
 
@@ -110,6 +127,13 @@ export interface PromoOverlay {
   endsAt: string | null;
 }
 
+/**
+ * Credit wallet shape. When read from localStorage (via LocalEntitlements),
+ * values are OPTIMISTIC — the client may have decremented them locally for
+ * snappy UX but ade-api's signed entitlements are authoritative. The next
+ * successful `refreshEntitlementsFromApi` replaces the cache with the
+ * server's values.
+ */
 export interface CreditsWallet {
   tokenBalance: number;
   handoffBalance: number;

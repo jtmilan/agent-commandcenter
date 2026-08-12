@@ -42,7 +42,6 @@ import {
   GROK_ISSUER_DEFAULT,
   PREVIEW_ALLOWED_HOSTS,
   PREVIEW_CLIENT_ID,
-  PREVIEW_CLIENT_SECRET,
 } from "./preview";
 
 // Kick (and share) PGLite bootstrap as soon as the auth server module loads.
@@ -73,11 +72,23 @@ const env = (key: string): string | undefined => {
 const authDisabled = env("VITE_AUTH_ENABLED") === "false";
 
 // Broker federation creds: the deployer injects a per-app client when deployed;
-// otherwise fall back to the shared live-preview client, which the broker accepts
-// for any `*.grok-sandbox.com` callback (see `./preview`).
+// the sandbox preview also injects a per-preview `GROK_AUTH_CLIENT_SECRET`. The
+// client ID defaults to the public preview identifier (not a secret), but the
+// client secret has NO safe default — the previous hardcoded value was leaked
+// into git history (see `./preview` SECURITY note) and must never be silently
+// reused. Missing secret -> authConfigured false, sign-in surfaces a clear
+// "auth not configured" state instead of authenticating with a compromised key.
 const grokIssuer = env("GROK_AUTH_ISSUER") ?? GROK_ISSUER_DEFAULT;
 const grokClientId = env("GROK_AUTH_CLIENT_ID") ?? PREVIEW_CLIENT_ID;
-const grokClientSecret = env("GROK_AUTH_CLIENT_SECRET") ?? PREVIEW_CLIENT_SECRET;
+const grokClientSecret = env("GROK_AUTH_CLIENT_SECRET");
+
+if (!authDisabled && !grokClientSecret) {
+  // eslint-disable-next-line no-console -- startup diagnostic; not a secret
+  console.warn(
+    "[auth] GROK_AUTH_CLIENT_SECRET unset — federated sign-in disabled. " +
+      "Set the env var (broker issues per-app / per-preview secrets).",
+  );
+}
 
 /** True when federated sign-in is active (real auth is enforced). */
 export const authConfigured =

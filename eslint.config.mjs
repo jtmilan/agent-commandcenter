@@ -15,6 +15,10 @@ export default tseslint.config(
       ".nitro/**",
       "node_modules/**",
       "src/routeTree.gen.ts",
+      // Tauri build emits generated JS (e.g. __global_api_script.js) that
+      // trips @typescript-eslint rules; gen/schemas is machine-generated.
+      "src-tauri/target/**",
+      "src-tauri/gen/**",
     ],
   },
   js.configs.recommended,

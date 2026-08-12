@@ -1,6 +1,16 @@
 /**
- * WCAG contrast audit for ADE theme tokens (static reference).
- * Ratios computed offline; keep in sync when tokens change.
+ * WCAG 2.1 contrast audit for ADE theme tokens (static reference table).
+ *
+ * Contrast ratios were computed offline against the Tailwind v4 `@theme`
+ * palette (see `src/index.css`).  Re-run the audit whenever color tokens change
+ * — target: body text ≥4.5:1 (AA), preferred ≥7:1 (AAA); large text ≥3:1.
+ *
+ * The light-theme entries for `subtle`, `accent`, `need`, and `success` were
+ * raised after the July 2026 audit (previously AA-large or FAIL for small text).
+ *
+ * The file also exports `THEME_TOGGLE_SNIPPET` — a copy-paste reference of the
+ * `theme.ts` preference/apply code plus the FOUC-safe `<head>` script and the
+ * CSS token surface.  Displayed in {@link ThemeDocs.tsx}.
  */
 
 export type ContrastGrade = "AAA" | "AA" | "AA-large" | "FAIL";

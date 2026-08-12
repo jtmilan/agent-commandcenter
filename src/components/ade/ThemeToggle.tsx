@@ -1,3 +1,15 @@
+/**
+ * Theme toggle — accessible radio group cycling dark / light / system.
+ *
+ * - `useTheme()` — syncs preference with `localStorage` and `prefers-color-scheme`
+ *   media query. Returns `{ preference, setPreference, resolved, mounted }`.
+ *   `mounted` guards against hydration mismatch on first paint.
+ * - `ThemeToggle` — WAI-ARIA radiogroup with arrow-key roving tabindex,
+ *   `aria-checked`, visible focus ring. Compact variant omits labels for
+ *   dense toolbars.
+ * - Persistence: {@link storeTheme} writes on every preference change; the
+ *   system media-query listener re-resolves only while `preference === "system"`.
+ */
 import { useEffect, useId, useRef, useState } from "react";
 import { Monitor, Moon, Sun } from "lucide-react";
 import {

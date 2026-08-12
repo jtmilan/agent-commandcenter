@@ -1,3 +1,11 @@
+/**
+ * PaneMenu — per-pane context menu (rename, pin, maximize, workspace move, close).
+ *
+ * Renders a ⋮ button in the pane header. Closes on outside click or Escape.
+ * The "Move to workspace" sub-menu lists all workspaces except the pane's
+ * current one. Close fires onRequestClose which PaneGrid gates through the
+ * confirmClose setting (see PaneGrid.handleRequestClose).
+ */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowRightLeft,

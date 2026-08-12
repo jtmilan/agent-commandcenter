@@ -18,6 +18,8 @@ Handover pack for **Agent Command Center** — a **Tauri native desktop** produc
 | [HMAC-WEBHOOK-VERIFICATION.md](./HMAC-WEBHOOK-VERIFICATION.md) | Stripe HMAC (ade-api only) |
 | [RECOMMENDATIONS-CHECKLIST.md](./RECOMMENDATIONS-CHECKLIST.md) | Prioritized P0–P2 checklist |
 | [ARCHITECTURE-ANALYSES.md](./ARCHITECTURE-ANALYSES.md) | Five skill-tagged analyses |
+| [SWARMS-GAP-ANALYSIS.md](./SWARMS-GAP-ANALYSIS.md) | kyegomez/swarms vs ADE feature gap matrix |
+| [SWARMS-INTEGRATION-PLAN.md](./SWARMS-INTEGRATION-PLAN.md) | Phased plan to bring swarm orchestration into ADE |
 
 ## In-app
 

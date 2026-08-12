@@ -12,7 +12,13 @@ const databaseUrl =
  * Active backend: real **Neon** when `DATABASE_URL` is set (deployed / configured
  * sandbox), otherwise a local embedded **PGLite** (Postgres compiled to WASM) so
  * the app has a working database even with nothing configured — the live preview
- * included. Swap in Neon later by just setting `DATABASE_URL`; no code changes.
+ * included. Swap in Neon later by just setting `DATABASE_URL`; no code changes
+ * (both backends apply the same migrations/ schema — app tables 0002+ exist on
+ * both, so the swap is real, not aspirational).
+ *
+ * PGLite persists to disk via resolvePgliteDataDir() — see that function for the
+ * decision matrix. Migrations carry a sha256 checksum; editing an applied file
+ * fails fast instead of silently diverging (parity with scripts/migrate.mjs).
  */
 export const dbSource: DbSource = databaseUrl ? "neon" : "pglite";
 
@@ -103,22 +109,65 @@ function createNeonSql(): Promise<Sql> {
   return globalRef.__pgSqlPromise__;
 }
 
+/**
+ * Where the PGLite fallback persists its data. Decision matrix:
+ *
+ *   ADE_DATA_DIR env set   -> that directory (escape hatch for a desktop app
+ *                             data dir, e.g. Tauri appDataDir wired later)
+ *   Node server (dev/SSR)  -> `<repo>/.data/pglite` (gitignored)
+ *   anything else          -> null -> in-memory, with a loud warning
+ *
+ * This module is server-only (createSql throws in the browser), so there is no
+ * OPFS/browser branch: the Tauri webview reaches PGLite only through the
+ * dev/SSR Node server. Before this existed, PGLite ran in-memory and every
+ * auth session and app row was lost on dev-server restart — the root cause of
+ * "functionalities feel like demo" for anything touching persistence.
+ */
+async function resolvePgliteDataDir(): Promise<string | null> {
+  if (typeof process === "undefined") return null;
+  const envDir = process.env.ADE_DATA_DIR?.trim();
+  if (envDir) return envDir;
+  const { resolve } = await import("node:path");
+  return resolve(process.cwd(), ".data", "pglite");
+}
+
 async function createPgliteSql(): Promise<Sql> {
   // Embedded Postgres, imported on demand so it never loads on the Neon path.
-  // One in-memory instance per process, shared across HMR module instances, so
-  // data survives source edits (it resets on dev-server restart).
+  // One instance per process, shared across HMR module instances. With a
+  // dataDir the instance persists to disk (NodeFS) so data survives restarts.
   globalRef.__pgliteInstance__ ??= (async () => {
-    const { PGlite } = await import("@electric-sql/pglite");
+    const dataDir = await resolvePgliteDataDir();
+    const [{ PGlite }, fsMod, nodeFs] = await Promise.all([
+      import("@electric-sql/pglite"),
+      // Package exports the Node filesystem provider under the ./nodefs
+      // subpath (not ./fs) in this version.
+      dataDir ? import("@electric-sql/pglite/nodefs") : Promise.resolve(null),
+      dataDir ? import("node:fs/promises") : Promise.resolve(null),
+    ]);
+    if (dataDir && nodeFs) {
+      // NodeFS expects the root to be creatable; make sure it exists.
+      await nodeFs.mkdir(dataDir, { recursive: true });
+    }
     const pg = new PGlite({
+      ...(dataDir && fsMod ? { fs: new fsMod.NodeFS(dataDir) } : {}),
       parsers: {
         [OID_INT8]: Number,
         [OID_DATE]: identity,
         [OID_INTERVAL]: identity,
       },
     });
+    if (!dataDir) {
+      console.warn(
+        "[db] PGLite is running in-memory — data will NOT survive restarts. " +
+          "Set ADE_DATA_DIR or run under Node to enable persistence.",
+      );
+    }
     await pg.waitReady;
     await pg.exec(
       "create table if not exists _migrations (name text primary key, applied_at timestamptz not null default now())",
+    );
+    await pg.exec(
+      "alter table _migrations add column if not exists checksum text",
     );
     return pg;
   })().catch((err) => {
@@ -133,25 +182,42 @@ async function createPgliteSql(): Promise<Sql> {
   // reload after adding a migration file applies it live — with passes
   // serialized on a global chain so concurrent callers never double-apply.
   const migrate = async (): Promise<void> => {
+    const { createHash } = await import("node:crypto");
     const migrations = import.meta.glob("/migrations/*.sql", {
       query: "?raw",
       import: "default",
       eager: true,
     }) as Record<string, string>;
-    const doneRows = await pg.query<{ name: string }>(
-      "select name from _migrations",
+    const doneRows = await pg.query<{ name: string; checksum: string | null }>(
+      "select name, checksum from _migrations",
     );
-    const done = new Set(doneRows.rows.map((r) => r.name));
+    const done = new Map(doneRows.rows.map((r) => [r.name, r.checksum]));
     for (const [path, text] of Object.entries(migrations).sort(([a], [b]) =>
       a.localeCompare(b),
     )) {
       const name = path.split("/").pop() as string;
-      if (done.has(name)) continue;
+      const checksum = createHash("sha256").update(text).digest("hex");
+      const prior = done.get(name);
+      if (prior !== undefined) {
+        // Tamper/drift guard: an applied migration must never change in place.
+        // Rows applied before checksums existed carry NULL and are accepted.
+        if (prior && prior !== checksum) {
+          throw new Error(
+            `[db] migration ${name} was modified after being applied ` +
+              `(recorded ${prior.slice(0, 12)}…, file ${checksum.slice(0, 12)}…). ` +
+              "Restore the original file or add a NEW migration.",
+          );
+        }
+        continue;
+      }
       // Apply + record atomically (parity with scripts/migrate.mjs) so a failed
       // statement can't leave a file half-applied but untracked.
       await pg.transaction(async (tx) => {
         await tx.exec(text);
-        await tx.query("insert into _migrations (name) values ($1)", [name]);
+        await tx.query("insert into _migrations (name, checksum) values ($1, $2)", [
+          name,
+          checksum,
+        ]);
       });
     }
   };

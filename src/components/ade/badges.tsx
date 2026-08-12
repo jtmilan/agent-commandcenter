@@ -1,3 +1,11 @@
+/**
+ * Badge components for pane headers: StatusPill, RolePill, TelemetryChip.
+ *
+ * StatusPill maps PaneStatus to colored pill with activity dot.
+ * RolePill shows the pane's fleet role (coordinator/builder/scout/reviewer).
+ * TelemetryChip shows live/stale/limited telemetry state with optional
+ * liveAgeSec (seconds since last real host activity).
+ */
 import type { PaneStatus, Role, TelemetryState } from "./types";
 
 const statusStyles: Record<PaneStatus, string> = {
@@ -50,9 +58,19 @@ export function RolePill({ role }: { role: Role }) {
   );
 }
 
-export function TelemetryChip({ state }: { state: TelemetryState }) {
+export function TelemetryChip({
+  state,
+  liveAgeSec,
+}: {
+  state: TelemetryState;
+  /** Real seconds since last host activity; renders `live · Ns`. */
+  liveAgeSec?: number | null;
+}) {
   const map: Record<TelemetryState, { label: string; className: string }> = {
-    live: { label: "live · 2s", className: "text-success border-success/30 bg-success-dim" },
+    live: {
+      label: liveAgeSec != null ? `live · ${liveAgeSec}s` : "live",
+      className: "text-success border-success/30 bg-success-dim",
+    },
     stale: { label: "stale", className: "text-need border-need/30 bg-need-dim" },
     state_blind: {
       label: "telemetry limited",

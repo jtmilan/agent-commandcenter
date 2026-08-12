@@ -16,4 +16,19 @@ screenshots/*.png
 !screenshots/.gitkeep
 .prettierrc
 .node_modules.lock
+
+# PGLite persistent data dir (see src/lib/db.ts resolvePgliteDataDir)
+.data/
+
+# Local secrets / direnv (`.env.*` does not match `.envrc`)
+.envrc
+
+# Tauri / cargo build artifacts
 src-tauri/target/
+src-tauri/gen/
+
+# Agent scratch + screenshot dumps (never ship)
+.claude/
+src-tauri/.claude/
+clipboard-*.png
+/-

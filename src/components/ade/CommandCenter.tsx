@@ -1,4 +1,27 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+/**
+ * CommandCenter — root shell for the ADE fleet view.
+ *
+ * State map:
+ *   mode         — "empty" (no fleet loaded) | "fleet" (demo or real panes active)
+ *   panes        — flat list of all open Pane objects (source of truth)
+ *   workspaces   — list of workspace containers; each holds a set of panes
+ *   orders       — per-workspace pane ordering (persisted in React state)
+ *   activeWorkspaceId — which workspace is currently focused
+ *   selected     — id of the currently selected pane
+ *
+ * Close-flow state machine (see closePane + ClosePaneDialog):
+ *   user clicks close → PaneMenu.onRequestClose → pendingCloseId set
+ *   → ClosePaneDialog mounts with the pane → user confirms or cancels
+ *   → on confirm: killPaneAgent + destroyWorktree + remove from state
+ *   → if workspace has zero panes left: prompt confirmation before removing
+ *     the workspace itself (prevents silent destruction, finding 27).
+ *
+ * Drag contract:
+ *   All pane drag-and-drop uses a single MIME type (PANE_DND_MIME) exported
+ *   from PaneGrid.tsx. Sidebar tree drops and intra-grid swaps both read
+ *   this key from the DataTransfer. Fallback to "text/plain" for compat.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -55,7 +78,7 @@ import {
   type LocalEntitlements,
   type SoftGateFeature,
 } from "./NextPathPanels";
-import { canUse, refreshEntitlementsFromApi, setBearer } from "../../lib/entitlementsClient";
+import { canUse, refreshEntitlementsFromApi } from "../../lib/entitlementsClient";
 import {
   PERSONAS,
   getPersona,
@@ -68,25 +91,35 @@ import { packWorkspace, workspaceTree } from "./layout";
 import { McpControlCenter } from "./McpControlCenter";
 import { McpPaneInspector } from "./McpPaneInspector";
 import { applyMcpSnapshotToPane, loadMcpConfig, snapshotMcpForHarness } from "./mcpConfig";
-import { PaneGrid, arrangePanes } from "./PaneGrid";
+import { PaneGrid, PANE_DND_MIME, arrangePanes } from "./PaneGrid";
 import type { CloseConfirmResult } from "./ClosePaneDialog";
 import { SettingsPanel } from "./SettingsPanel";
 import { ThemeDocsPanel } from "./ThemeDocs";
 import { ThemeToggle, useTheme } from "./ThemeToggle";
 import { WorkspaceWizard } from "./wizard";
-import { publishStatus } from "../../lib/statusBus";
+import { honestTelemetry, publishStatus } from "../../lib/statusBus";
 import {
   destroyWorktree,
+  initHostBridge,
+  isDesktopHost,
+  killAllJobs,
   killPaneAgent,
+  ptyWrite,
   registerWorktreeRoot,
   spawnAgent,
-  spawnClaude,
   subscribeHostEvents,
+  teardownHostBridge,
 } from "../../lib/agent-bridge";
+import { resolveHarness } from "./harnesses";
 import type { Pane, TabId, Workspace } from "./types";
 
 type ViewMode = "empty" | "fleet";
-const DND_MIME = "application/x-harness-pane";
+
+/** Lightweight async confirm — replaces window.confirm() on the webview main thread. */
+type ConfirmRequest = {
+  message: string;
+  resolve: (ok: boolean) => void;
+};
 
 function isTypingTarget(el: EventTarget | null) {
   if (!(el instanceof HTMLElement)) return false;
@@ -116,6 +149,7 @@ export function CommandCenter() {
   const [selected, setSelected] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardAppend, setWizardAppend] = useState(false);
   const [hintsOpen, setHintsOpen] = useState(false);
   const [feature, setFeature] = useState<FeatureId>(null);
   const [mcpInspectId, setMcpInspectId] = useState<string | null>(null);
@@ -132,6 +166,8 @@ export function CommandCenter() {
     proceed?: () => void;
   } | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
+  const confirmQueueRef = useRef<ConfirmRequest[]>([]);
 
   const [toast, setToast] = useState<string | null>(null);
   const [orders, setOrders] = useState<Record<string, string[]>>({});
@@ -139,7 +175,27 @@ export function CommandCenter() {
     Object.fromEntries(WORKSPACES.map((w) => [w.id, true])),
   );
 
-  const allPanes = mode === "fleet" ? panes : [];
+  /** Async, non-blocking confirm — replaces window.confirm() (finding 27). */
+  const asyncConfirm = useCallback((message: string): Promise<boolean> => {
+    return new Promise<boolean>((resolve) => {
+      const req = { message, resolve };
+      confirmQueueRef.current.push(req);
+      setConfirmRequest((cur) => cur ?? req);
+    });
+  }, []);
+
+  const settleConfirm = useCallback((ok: boolean) => {
+    const head = confirmQueueRef.current.shift();
+    head?.resolve(ok);
+    setConfirmRequest(confirmQueueRef.current[0] ?? null);
+  }, []);
+
+  /**
+   * allPanes is the derived fleet view: only populated when mode is "fleet".
+   * Memoized on [mode, panes] so downstream memos (panesInWorkspace, needsYou,
+   * layoutPreview) get a stable reference and avoid cascading re-renders.
+   */
+  const allPanes = useMemo(() => (mode === "fleet" ? panes : []), [mode, panes]);
   const tree = useMemo(() => workspaceTree(workspaces), [workspaces]);
   const activeWorkspace =
     workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null;
@@ -183,19 +239,48 @@ export function CommandCenter() {
     window.setTimeout(() => setToast(null), 2600);
   }, []);
 
+  const openWizard = (append: boolean) => {
+    setWizardAppend(append);
+    setWizardOpen(true);
+  };
+
+  const addAgentToActive = () => {
+    if (!activeWorkspace) {
+      flash("Select a workspace first");
+      return;
+    }
+    openWizard(true);
+  };
+
+  // paneId → spawn_running timestamp, for early-exit credential hints.
+  const spawnStartRef = useRef<Record<string, number>>({});
+
   // Host events → pane status chips (needs_input / tool_fail / exit / spawn)
   useEffect(() => {
-    return subscribeHostEvents((ev) => {
+    initHostBridge();
+    const unsub = subscribeHostEvents((ev) => {
       if (!ev.paneId) return;
+      // Surface spawn / worktree failures as a transient toast so the
+      // operator sees what went wrong even before opening the pane.
+      if (ev.kind === "spawn_error") flash(ev.message);
       setPanes((prev) =>
         prev.map((p) => {
           if (p.id !== ev.paneId) return p;
+          // pty_output is consumed by TerminalView directly — no fleet re-render.
+          if (ev.kind === "pty_output") return p;
+          if (ev.kind === "spawn_warning") {
+            flash(ev.message);
+            return { ...p, attention: ev.message };
+          }
           if (ev.kind === "needs_input") {
             return {
               ...p,
               status: "needs_input",
               attention: ev.message,
-              telemetry: p.harness.includes("claude") ? "live" : p.telemetry,
+              telemetry: honestTelemetry(
+                resolveHarness(p.harness)?.telemetry ?? "limited",
+                { ageMs: 0 },
+              ),
             };
           }
           if (ev.kind === "tool_fail") {
@@ -206,27 +291,45 @@ export function CommandCenter() {
             };
           }
           if (ev.kind === "spawn_running" || ev.kind === "spawn_starting") {
+            if (ev.kind === "spawn_running") spawnStartRef.current[p.id] = Date.now();
             return {
               ...p,
               status: ev.kind === "spawn_running" ? "working" : "starting",
-              telemetry: p.harness.includes("claude") ? "live" : p.telemetry,
+              telemetry: honestTelemetry(
+                resolveHarness(p.harness)?.telemetry ?? "limited",
+                { ageMs: 0 },
+              ),
             };
           }
           if (ev.kind === "spawn_error") {
             return { ...p, status: "error", lastToolFailure: ev.message };
           }
           if (ev.kind === "exit") {
-            return { ...p, status: "idle" };
+            const started = spawnStartRef.current[p.id] ?? 0;
+            const early =
+              ev.code != null && ev.code !== 0 && Date.now() - started < 3000;
+            return early
+              ? {
+                  ...p,
+                  status: "error",
+                  lastToolFailure: `exited code ${ev.code} in <3s — check harness credentials/env`,
+                }
+              : { ...p, status: "idle" };
           }
           return p;
         }),
       );
     });
-  }, []);
+    return () => {
+      unsub();
+      teardownHostBridge();
+    };
+    // flash is a stable useCallback but still belongs in the dep array.
+  }, [flash]);
 
-  // Soft-gates: refresh signed entitlements from ade-api (demo fallback)
+  // Soft-gates: refresh signed entitlements from ade-api (free fallback).
+  // Persona is a view concern only — it must not mint an API bearer.
   useEffect(() => {
-    setBearer(persona === "admin" ? "admin" : persona === "viewer" ? "viewer" : "operator");
     void refreshEntitlementsFromApi().then((e) => {
       setEntitlements(e);
       saveEntitlements(e);
@@ -297,7 +400,14 @@ export function CommandCenter() {
   );
 
   const loadDemo = useCallback(
-    (wsId?: string) => {
+    async (wsId?: string) => {
+      if (mode === "fleet" && panes.length > 0) {
+        const ok = await asyncConfirm(
+          `Replace the live fleet (${panes.length} panes)? Running jobs will be killed.`,
+        );
+        if (!ok) return;
+        await killAllJobs();
+      }
       const cfg = loadMcpConfig();
       const next = DEMO_FLEET.map((p) => {
         const snap = snapshotMcpForHarness(cfg, p.harness);
@@ -318,40 +428,64 @@ export function CommandCenter() {
       );
       setSelected(defaultOrder(next.filter((p) => p.workspaceId === target))[0] ?? null);
       setExpanded(Object.fromEntries(WORKSPACES.map((w) => [w.id, true])));
-      for (const w of WORKSPACES) registerWorktreeRoot(w.path);
+      for (const w of WORKSPACES) await registerWorktreeRoot(w.path);
       seedTimelineFromFleet(next);
       publishStatus({
         kind: "system",
         message: "Demo fleet loaded",
         source: "mock",
       });
-      void (async () => {
-        for (const p of next) {
-          const root = WORKSPACES.find((w) => w.id === p.workspaceId)?.path ?? p.worktree;
-          registerWorktreeRoot(root);
-          if (p.harness.includes("claude") || p.harness === "claude-code") {
-            await spawnClaude({
-              paneId: p.id,
-              cwd: root,
-              worktree: p.worktree,
-              role: p.role,
-              workspaceId: p.workspaceId,
-            });
-          } else {
-            await spawnAgent({
-              paneId: p.id,
-              harness: p.harness,
-              cwd: root,
-              worktree: p.worktree,
-              role: p.role,
-              workspaceId: p.workspaceId,
-            });
+      if (isDesktopHost()) {
+        const remembered = sessionStorage.getItem("ade-demo-spawn");
+        if (remembered !== "yes") {
+          // Async confirm — non-blocking, no main-thread stall (finding 27).
+          const ok = await asyncConfirm(
+            `Spawn ${next.length} real harness processes + worktrees?`,
+          );
+          sessionStorage.setItem("ade-demo-spawn", ok ? "yes" : "no");
+          if (!ok) {
+            flash("Demo fleet loaded without spawning (declined)");
+            return;
           }
         }
-        flash("Demo fleet loaded · spawn jobs queued");
+      }
+      void (async () => {
+        const failures: string[] = [];
+        try {
+          for (const [i, p] of next.entries()) {
+            const root = WORKSPACES.find((w) => w.id === p.workspaceId)?.path ?? p.worktree;
+            await registerWorktreeRoot(root);
+            const branch = `ade/${p.harness}-${String(i + 1).padStart(2, "0")}`;
+            setPanes((prev) => prev.map((x) => (x.id === p.id ? { ...x, branch } : x)));
+            try {
+              await spawnAgent({
+                paneId: p.id,
+                harness: p.harness,
+                cwd: root,
+                worktree: p.worktree,
+                role: p.role,
+                branch,
+                workspaceId: p.workspaceId,
+                mcpServerIds: p.mcpServerIds,
+                mcpToolNames: p.mcpToolNames,
+                mcpPresetId: p.mcpPresetId,
+              });
+            } catch (err) {
+              failures.push(`${p.name}: ${err instanceof Error ? err.message : String(err)}`);
+            }
+          }
+        } catch (err) {
+          flash(`Demo spawn crashed: ${err instanceof Error ? err.message : String(err)}`);
+          return;
+        }
+        if (failures.length > 0) {
+          flash(`Demo: ${failures.length}/${next.length} spawns failed — check panes`);
+        } else {
+          flash("Demo fleet loaded · spawn jobs queued");
+        }
       })();
     },
-    [flash],
+    [flash, asyncConfirm, mode, panes],
   );
 
   const movePaneToWorkspace = (paneId: string, targetWorkspaceId: string) => {
@@ -399,11 +533,17 @@ export function CommandCenter() {
     if (pane.worktree) {
       const root =
         workspaces.find((w) => w.id === pane.workspaceId)?.path ??
-        pane.worktree.replace(/\/\.worktrees\/.*$/, "") ??
-        "";
-      if (root) registerWorktreeRoot(root);
-      registerWorktreeRoot(pane.worktree.replace(/\/\.worktrees\/.*$/, "") || root);
-      const r = await destroyWorktree(pane.worktree, { force: true, paneId: id });
+        pane.worktree.replace(/\/?\.agent-teams-worktrees\/.*$/, "");
+      if (root) await registerWorktreeRoot(root);
+      const abs = pane.worktree.startsWith("/")
+        ? pane.worktree
+        : `${root.replace(/\/$/, "")}/${pane.worktree}`;
+      const r = await destroyWorktree(abs, {
+        force: true,
+        paneId: id,
+        root,
+        branch: pane.branch.startsWith("ade/") ? pane.branch : undefined,
+      });
       publishStatus({
         kind: "worktree",
         paneId: id,
@@ -432,16 +572,54 @@ export function CommandCenter() {
       setSelected(panesInWorkspace.find((p) => p.id !== id)?.id ?? null);
     }
 
+    // Last-pane guard: confirm before auto-removing a workspace (finding 27).
+    // The WIP introduced silent workspace destruction when the last pane closes;
+    // we now prompt the operator to prevent accidental workspace loss.
+    const remaining = panes.filter(
+      (x) => x.workspaceId === pane.workspaceId && x.id !== id,
+    );
+    if (remaining.length === 0) {
+      const wsName =
+        workspaces.find((w) => w.id === pane.workspaceId)?.name ?? pane.workspaceId;
+      const removeWs = await asyncConfirm(
+        `Last pane closed. Remove workspace "${wsName}"?`,
+      );
+      if (removeWs) {
+        setWorkspaces((prev) => prev.filter((w) => w.id !== pane.workspaceId));
+        setOrders((o) => {
+          const n = { ...o };
+          delete n[pane.workspaceId];
+          return n;
+        });
+        if (activeWorkspaceId === pane.workspaceId) {
+          const nextWs = workspaces.find((w) => w.id !== pane.workspaceId);
+          setActiveWorkspaceId(nextWs?.id ?? "");
+          if (!nextWs) setMode("empty");
+        }
+        flash(`Workspace removed — no panes left`);
+      }
+    }
+
     const message = `Destroyed worktree ${pane.worktree} · closed ${pane.name}`;
     flash(message);
     return { ok: true, message, destroyed: true };
   };
 
+  /**
+   * replyToPane — send text to a pane's PTY stdin.
+   *
+   * Status handling: we clear the attention flag (the prompt is answered) but
+   * do NOT force status to "working". The host emits spawn_running / pty_output
+   * events that drive status transitions. Forcing "working" here would leave
+   * the pane stuck if the host never emits a follow-up event (e.g. mock mode
+   * or a harness that doesn't echo back).
+   */
   const replyToPane = (paneId: string, text: string) => {
+    void ptyWrite(paneId, text, true);
     setPanes((prev) =>
       prev.map((p) =>
         p.id === paneId
-          ? { ...p, status: "working", attention: undefined, queueDepth: 0 }
+          ? { ...p, attention: undefined, queueDepth: 0 }
           : p,
       ),
     );
@@ -496,7 +674,7 @@ export function CommandCenter() {
         hint: "⌘N",
         group: "Session",
         run: () => {
-          setWizardOpen(true);
+          openWizard(false);
           setPaletteOpen(false);
         },
       },
@@ -632,7 +810,7 @@ export function CommandCenter() {
       }
       if (mod && e.key.toLowerCase() === "n") {
         e.preventDefault();
-        setWizardOpen(true);
+        openWizard(false);
       }
       if (mod && e.shiftKey && e.key.toLowerCase() === "a") {
         e.preventDefault();
@@ -773,7 +951,7 @@ export function CommandCenter() {
           </button>
           <button
             type="button"
-            onClick={() => setWizardOpen(true)}
+            onClick={() => openWizard(false)}
             className="inline-flex items-center gap-1 rounded-sm border border-accent/40 bg-accent-dim px-2 py-1 font-mono text-[11px] text-accent"
           >
             <Plus className="size-3" />
@@ -789,7 +967,7 @@ export function CommandCenter() {
         </div>
       </header>
 
-      <HostBridgeBanner onToast={flash} />
+      <HostBridgeBanner testRoot={activeWorkspace?.path ?? null} onToast={flash} />
 
       <div className="relative z-10 flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-elevated/50 px-2 py-1">
         <span className="label-caps mr-1 shrink-0">Features</span>
@@ -910,9 +1088,11 @@ export function CommandCenter() {
             }
             onSelectWorkspace={selectWorkspace}
             onSelectPane={setSelected}
-            onOpenWizard={() => setWizardOpen(true)}
+            onOpenWizard={() => openWizard(false)}
+            onAddAgent={addAgentToActive}
             onLoadDemo={() => loadDemo()}
             onClearDemo={() => {
+              void killAllJobs();
               setMode("empty");
               setPanes([]);
               setOrders({});
@@ -927,6 +1107,7 @@ export function CommandCenter() {
             onClose={closePane}
             onToast={flash}
             onPromoteStack={promoteStack}
+            onReply={replyToPane}
             onOpenMcp={(id) => setMcpInspectId(id)}
             onOpenFeature={(id) => {
               if (mode !== "fleet") loadDemo();
@@ -1155,7 +1336,9 @@ export function CommandCenter() {
       <WorkspaceWizard
         open={wizardOpen}
         onClose={() => setWizardOpen(false)}
-        onCreate={({ workspace, panes: newPanes }) => {
+        onToast={flash}
+        appendTarget={wizardAppend ? activeWorkspace : null}
+        onCreate={({ workspace, panes: newPanes, initialPrompt }) => {
           const existing = workspaces.find((w) => w.path === workspace.path && !w.parentId);
           const targetId = existing?.id ?? workspace.id;
           setWorkspaces((prev) => {
@@ -1177,15 +1360,42 @@ export function CommandCenter() {
             workspaceId: targetId,
             pinned: i === 0 && pane.role === "coordinator" ? true : pane.pinned,
           }));
-          setPanes((prev) => [...prev.filter((p) => p.workspaceId !== targetId), ...remapped]);
+          // Append (never replace) so "+ agent" grows an existing workspace.
+          setPanes((prev) => [...prev, ...remapped]);
           if (remapped.length) {
             setMode("fleet");
-            setOrders((o) => ({ ...o, [targetId]: defaultOrder(remapped) }));
+            setOrders((o) => {
+            const prev = o[targetId] ?? [];
+            const added = remapped.map((p) => p.id).filter((id) => !prev.includes(id));
+            return { ...o, [targetId]: [...prev, ...added] };
+          });
           }
           setActiveWorkspaceId(targetId);
           setSelected(defaultOrder(remapped)[0] ?? null);
           setWizardOpen(false);
           flash(`Workspace ${workspace.name} ready`);
+          void registerWorktreeRoot(workspace.path);
+          void (async () => {
+            for (const pane of remapped) {
+              await spawnAgent({
+                paneId: pane.id,
+                harness: pane.harness,
+                cwd: workspace.path,
+                worktree: pane.worktree,
+                role: pane.role,
+                branch: pane.branch,
+                model: undefined,
+                initialPrompt,
+                workspaceId: targetId,
+                // Forward the wizard's per-pane MCP snapshot (step 4) so the
+                // host can write the harness MCP config at spawn time. Without
+                // these the whole MCP pipeline stops at the UI layer.
+                mcpServerIds: pane.mcpServerIds,
+                mcpToolNames: pane.mcpToolNames,
+                mcpPresetId: pane.mcpPresetId,
+              });
+            }
+          })();
         }}
       />
       <SettingsPanel
@@ -1196,6 +1406,44 @@ export function CommandCenter() {
         onToast={flash}
       />
       <KeyboardHintsPanel open={hintsOpen} onClose={() => setHintsOpen(false)} />
+
+      {/* Async confirm dialog — replaces window.confirm() for loadDemo and
+          last-pane workspace removal. Non-blocking, modal overlay. */}
+      {confirmRequest && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-bg/80 px-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="async-confirm-title"
+        >
+          <div className="w-full max-w-sm overflow-hidden rounded-lg border border-accent/40 bg-surface shadow-panel">
+            <header className="border-b border-border px-4 py-3">
+              <h2 id="async-confirm-title" className="font-mono text-sm font-semibold text-fg">
+                Confirm
+              </h2>
+            </header>
+            <div className="px-4 py-4">
+              <p className="text-sm leading-relaxed text-muted">{confirmRequest.message}</p>
+            </div>
+            <footer className="flex justify-end gap-2 border-t border-border bg-elevated/40 px-4 py-3">
+              <button
+                type="button"
+                onClick={() => settleConfirm(false)}
+                className="rounded-md border border-border bg-surface px-3 py-2 text-sm text-fg hover:bg-panel"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => settleConfirm(true)}
+                className="rounded-md bg-accent px-3 py-2 text-sm font-semibold text-accent-fg hover:bg-accent/80"
+              >
+                Confirm
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1219,6 +1467,7 @@ function CommandView(props: {
   onSelectWorkspace: (id: string) => void;
   onSelectPane: (id: string) => void;
   onOpenWizard: () => void;
+  onAddAgent: () => void;
   onLoadDemo: () => void;
   onClearDemo: () => void;
   onDropTarget: (id: string | null) => void;
@@ -1230,6 +1479,7 @@ function CommandView(props: {
   onClose: (id: string) => void;
   onToast: (msg: string) => void;
   onPromoteStack: (id: string) => void;
+  onReply: (paneId: string, text: string) => void;
   onOpenMcp?: (id: string) => void;
   onOpenFeature: (id: Exclude<FeatureId, null>) => void;
 }) {
@@ -1326,6 +1576,14 @@ function CommandView(props: {
               {p.activeWorkspace.name}
             </span>
             <span className="label-caps">{p.panesInWorkspace.length} panes</span>
+            <button
+              type="button"
+              onClick={p.onAddAgent}
+              title="Add agents to this workspace"
+              className="ml-auto inline-flex items-center gap-1 rounded-sm border border-accent/40 bg-accent-dim px-2 py-0.5 font-mono text-[10px] text-accent hover:bg-accent/20"
+            >
+              <Plus className="size-3" /> agent
+            </button>
           </div>
         )}
         <PaneGrid
@@ -1342,6 +1600,7 @@ function CommandView(props: {
           onClose={p.onClose}
           onToast={p.onToast}
           onPromoteStack={p.onPromoteStack}
+          onReply={p.onReply}
           onOpenMcp={p.onOpenMcp}
         />
       </div>
@@ -1396,7 +1655,7 @@ function WorkspaceNode({
             onDrop={(e) => {
               e.preventDefault();
               const id =
-                e.dataTransfer.getData(DND_MIME) || e.dataTransfer.getData("text/plain");
+                e.dataTransfer.getData(PANE_DND_MIME) || e.dataTransfer.getData("text/plain");
               if (id) onMovePane(id, node.id);
               onDropTarget(null);
             }}
@@ -1444,7 +1703,7 @@ function WorkspaceNode({
                     type="button"
                     draggable
                     onDragStart={(e) => {
-                      e.dataTransfer.setData(DND_MIME, pane.id);
+                      e.dataTransfer.setData(PANE_DND_MIME, pane.id);
                       e.dataTransfer.setData("text/plain", pane.id);
                     }}
                     onClick={() => {

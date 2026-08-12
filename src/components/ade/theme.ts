@@ -1,6 +1,18 @@
 /**
- * ADE appearance: dark · light · system
- * Preference stored locally; resolved theme applied on <html>.
+ * ADE appearance layer: dark · light · system
+ *
+ * - Preference persisted at `localStorage["hr-ade-theme"]` via {@link storeTheme}.
+ * - Resolution: `"system"` delegates to `prefers-color-scheme`; explicit values
+ *   override the OS signal.
+ * - {@link applyTheme} toggles `html.dark` / `html.light`, sets `data-theme`
+ *   (preference) and `data-resolved-theme` (effective value), and applies
+ *   `color-scheme` for native scrollbars / form controls.
+ * - {@link THEME_INIT_SCRIPT} is a FOUC-safe inline snippet for the document
+ *   `<head>` — runs synchronously before first paint so the correct class is
+ *   present on initial render.
+ *
+ * Consumers: `useTheme` hook in {@link ThemeToggle.tsx}, SettingsPanel appearance
+ * section, ThemeDocs panel.
  */
 
 export type ThemePreference = "dark" | "light" | "system";

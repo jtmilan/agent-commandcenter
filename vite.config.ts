@@ -131,6 +131,10 @@ export default defineConfig(({ command }) => ({
     strictPort: true,
   },
   resolve: { tsconfigPaths: true },
+  // xterm ships a CJS entry point; pre-bundle it (and its addon) to ESM so
+  // any import path resolves deterministically in the browser. TerminalView
+  // itself loads both dynamically inside useEffect — never during SSR.
+  optimizeDeps: { include: ["@xterm/xterm", "@xterm/addon-fit"] },
   plugins: [
     pgliteBootstrapPlugin(),
     // Before tanstackStart so /auth/popup never falls through to the SPA.
