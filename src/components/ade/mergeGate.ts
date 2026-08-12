@@ -1,17 +1,30 @@
 /**
- * Merge gate checklist + multi-agent conflict resolution
- * ----------------------------------------------------
- * Gate is a *read-only dry-run* until a real `merge_lanes` bridge exists.
- * Severity: block | warn | info
+ * Merge gate checklist and multi-agent conflict resolution.
+ *
+ * Dry-run contract:
+ *   evaluateMergeGate() is strictly READ-ONLY. It inspects pane state,
+ *   ownedPaths, branches, git cleanliness, and MCP bindings, then produces
+ *   a MergeGateReport. It never mutates git, panes, or workspaces.
+ *   A "PASS" means the dry-run checklist cleared all block-severity checks;
+ *   the operator still executes the actual merge externally.
+ *
+ * Severity tiers:
+ *   block — must all pass for canMergeDryRun === true
+ *   warn  — surfaced as risk; operator may approve despite warnings
+ *   info  — telemetry honesty notes; never blocks
  *
  * Conflict classes (multi-agent):
- *   PATH   — two+ non-coord agents claim overlapping ownedPaths
- *   BRANCH — two builders on the same branch name (worktree collision risk)
+ *   PATH      — two+ non-coord agents claim overlapping ownedPaths
+ *   BRANCH    — two builders on the same branch name (worktree collision risk)
  *   ATTENTION — open needs_input / blocked / error
- *   DIRTY  — git working tree not clean
- *   ROLE   — missing coordinator or multiple coordinators
+ *   DIRTY     — git working tree not clean
+ *   ROLE      — missing coordinator or multiple coordinators
  *   TELEMETRY — state_blind builders with no attention signal (info only)
- *   MCP    — role policy tools / forbidden servers / drift
+ *   MCP       — role policy tools / forbidden servers / drift
+ *
+ * Resolution helpers (resolvePathSoleOwner, dropPathClaim,
+ * resolveSingleCoordinator) return new pane arrays — pure functions,
+ * safe to call from React useMemo or event handlers.
  */
 
 import { evaluateMcpPolicies, type McpPolicyIssue } from "./mcpConfig";

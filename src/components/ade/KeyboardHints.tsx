@@ -1,3 +1,11 @@
+/**
+ * KeyboardHintsPanel — overlay listing real keyboard shortcuts.
+ *
+ * Each shortcut is tagged with its implementation status: EXISTS (wired),
+ * PROPOSED (designed but not implemented), or MOCK (placeholder). Only
+ * shortcuts backed by a real handler are marked EXISTS — the palette
+ * never shows a shortcut that silently no-ops.
+ */
 import { Keyboard, X } from "lucide-react";
 import { KEYBOARD_MAP, type KeyHintStatus } from "./harnesses";
 

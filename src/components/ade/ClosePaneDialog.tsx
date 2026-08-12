@@ -1,3 +1,20 @@
+/**
+ * ClosePaneDialog — destructive confirmation modal for pane close.
+ *
+ * Close-flow state machine:
+ *   idle (open=false)  → no dialog rendered
+ *   open (open=true)   → warning displayed; worktree path + git status shown
+ *   busy               → confirm in flight (killAgent + destroyWorktree)
+ *   error              → destroy returned failure; user can retry or cancel
+ *   resolved           → onConfirm succeeded; dialog dismisses, toast fires
+ *
+ * confirmClose contract:
+ *   The parent (PaneGrid.handleRequestClose) decides whether to mount this
+ *   dialog. When confirmClose is off AND the pane has no destructive risk
+ *   (no worktree, clean git), PaneGrid calls onClose directly. This dialog
+ *   always mounts when something destructive IS at risk, regardless of the
+ *   confirmClose setting — we never skip the dialog for a dirty worktree.
+ */
 import { useState } from "react";
 import { AlertTriangle, FolderX, GitBranch, Loader2, X } from "lucide-react";
 import type { Pane } from "./types";

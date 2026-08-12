@@ -20,15 +20,19 @@
 }
 ```
 
-## Verify (desktop)
+## Trust (desktop)
 
-1. `GET /v1/entitlements` with `Authorization: Bearer <persona>`  
-2. HMAC-SHA256(`payloadJson`, secret) == `sig`  
-3. Reject if `exp` past; soft-fallback to last cache then demo  
-4. Soft-gate UI features from `features[]` + credits  
+The client does **not** verify HMAC. ade-api is the sole signer.
 
-Dev secret: `ENTITLEMENTS_SIGNING_SECRET` (api) = `VITE_ENTITLEMENTS_VERIFY_SECRET` (app).  
-Production: rotate secret; prefer asymmetric later.
+1. `GET /v1/entitlements` with a session/dev bearer (never a persona-minted role string)  
+2. Store `payloadJson` + `sig` so privileged calls can echo them back  
+3. Trust `verified: true` only as a **server assertion**  
+4. 401/403 or missing/expired cache → **free** tier, never Pro demo  
+5. Network failure → last-known-good cache (no upgrade)  
+6. Soft-gate UI from `features[]` + credits + plan limits  
+
+Signing secret: `ENTITLEMENTS_SIGNING_SECRET` lives only on ade-api.  
+Do not ship `VITE_ENTITLEMENTS_VERIFY_SECRET` — it was a CWE-798 hole.
 
 ## Soft-gates (never brick worktrees)
 

@@ -1,5 +1,14 @@
 /**
- * In-app docs: CSS custom properties, contrast audit, theme toggle snippet.
+ * In-app theme documentation panel (rendered inside SettingsPanel → Appearance
+ * or as a standalone "Theme" feature panel).
+ *
+ * Sections:
+ * 1. CSS custom-property explainer — how Tailwind v4 `@theme` tokens work and
+ *    the layering hierarchy (bg → surface → elevated → panel).
+ * 2. WCAG contrast audit table — live from `themeContrast.ts` reports, filtered
+ *    by the currently resolved theme (dark or light).
+ * 3. Live toggle — interactive {@link ThemeToggle} so users can preview changes.
+ * 4. Copy-paste snippet — {@link THEME_TOGGLE_SNIPPET} for external reuse.
  */
 import { useState } from "react";
 import { Check, ClipboardCopy, Contrast, Palette } from "lucide-react";

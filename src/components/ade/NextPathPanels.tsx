@@ -31,10 +31,9 @@ import {
 } from "../../lib/entitlementsClient";
 import {
   detectHost,
-  destroyWorktree,
   hostBannerText,
-  registerWorktreeRoot,
-  spawnClaude,
+  killAgent,
+  spawnAgent,
   type HostMode,
 } from "../../lib/agent-bridge";
 import {
@@ -88,13 +87,15 @@ function Shell({
 
 /* ─── Host bridge banner ─── */
 export function HostBridgeBanner({
-  onSpawnDemo,
+  testRoot,
   onToast,
 }: {
-  onSpawnDemo?: () => void;
+  /** Active workspace path; test spawn runs a bash PTY there. */
+  testRoot: string | null;
   onToast: (m: string) => void;
 }) {
   const [host, setHost] = useState<HostMode>("web_mock");
+  const [testJob, setTestJob] = useState<string | null>(null);
   useEffect(() => {
     setHost(detectHost());
   }, []);
@@ -108,19 +109,26 @@ export function HostBridgeBanner({
         type="button"
         className="ml-auto rounded border border-border px-2 py-0.5 text-accent hover:bg-accent-dim"
         onClick={async () => {
-          registerWorktreeRoot("/Users/demo/projects");
-          const job = await spawnClaude({
-            paneId: "demo-spawn",
-            cwd: "/Users/demo/projects/harness-ready",
-            worktree: "/Users/demo/projects/harness-ready/.worktrees/demo",
-            role: "builder",
+          if (!testRoot) {
+            onToast("Test spawn needs an active workspace");
+            return;
+          }
+          const job = await spawnAgent({
+            paneId: `test-${Date.now().toString(36)}`,
+            harness: "bash",
+            cwd: testRoot,
+            role: "none",
           });
+          if (job.status === "error") {
+            onToast(`Test spawn failed: ${job.error ?? "unknown"}`);
+            return;
+          }
+          setTestJob(job.jobId);
           onToast(
             job.host === "web_mock"
-              ? `Mock Claude spawn · job=${job.jobId}`
-              : `Claude PTY job ${job.jobId}`,
+              ? `Mock bash spawn · job=${job.jobId}`
+              : `bash PTY job ${job.jobId} in ${testRoot}`,
           );
-          onSpawnDemo?.();
         }}
       >
         Test spawn
@@ -129,17 +137,13 @@ export function HostBridgeBanner({
         type="button"
         className="rounded border border-border px-2 py-0.5 text-muted hover:text-fg"
         onClick={async () => {
-          const path = "/Users/demo/projects/harness-ready/.worktrees/demo";
-          registerWorktreeRoot("/Users/demo/projects");
-          const r = await destroyWorktree(path);
-          publishStatus({
-            kind: "worktree",
-            message: r.ok
-              ? `worktree destroy ok: ${path} (${r.host})`
-              : `worktree destroy failed: ${r.error}`,
-            source: r.host === "tauri" ? "git" : "mock",
-          });
-          onToast(r.ok ? "Worktree destroy (scoped) ok" : r.error ?? "fail");
+          if (!testJob) {
+            onToast("No live test job to destroy");
+            return;
+          }
+          const ok = await killAgent(testJob);
+          setTestJob(null);
+          onToast(ok ? "Test job killed" : "Kill failed");
         }}
       >
         Test destroy
@@ -148,7 +152,18 @@ export function HostBridgeBanner({
   );
 }
 
-/* ─── Soft gate ─── */
+/**
+ * Soft gate modal — capacity gate for cloud-gated features.
+ *
+ * Proceed contract:
+ *   onProceed(granted) is called with `true` when the user clears the gate
+ *   (either already entitled, or spent a handoff credit). It is NOT called
+ *   when the user dismisses ("Keep working locally") or opens checkout.
+ *
+ * Ambiguity: when the parent's requestGate short-circuits (gate.ok true),
+ * it calls proceed() with no argument — granted is `undefined` in that path.
+ * Consumers should treat `granted !== false` as authorized.
+ */
 export function SoftGateModal({
   feature,
   entitlements,
@@ -162,7 +177,7 @@ export function SoftGateModal({
   onEntitlements: (e: LocalEntitlements) => void;
   onClose: () => void;
   onToast: (m: string) => void;
-  onProceed?: () => void;
+  onProceed?: (granted: boolean) => void;
 }) {
   const gate = canUse(entitlements, feature);
   if (gate.ok) {
@@ -173,7 +188,7 @@ export function SoftGateModal({
           type="button"
           className="mt-3 rounded-md bg-accent px-3 py-2 font-mono text-[11px] font-semibold text-accent-fg"
           onClick={() => {
-            onProceed?.();
+            onProceed?.(true);
             onClose();
           }}
         >
@@ -207,7 +222,7 @@ export function SoftGateModal({
                 source: "operator",
               });
               onToast("Spent 1 handoff credit");
-              onProceed?.();
+              onProceed?.(true);
               onClose();
             }}
           >
@@ -314,7 +329,19 @@ export function DiffPrPane({
   );
 }
 
-/* ─── Runbook runner ─── */
+/**
+ * Runbook runner — ordered playbook with pause/resume.
+ *
+ * Step state machine:
+ *   pending ──[start / advance prev]──▶ running ──[advance]──▶ done
+ *                                         │
+ *                                      [pause]
+ *                                         ▼
+ *                                       paused ──[resume]──▶ running
+ *
+ * advance() picks the first step that is running, pending, or paused and
+ * marks it done, then promotes the next pending step to running.
+ */
 type StepStatus = "pending" | "running" | "done" | "paused" | "failed";
 
 interface RunStep {
@@ -331,6 +358,11 @@ const DEFAULT_STEPS: RunStep[] = [
   { id: "s5", label: "Export handoff pack", status: "pending" },
 ];
 
+/** Whether any step is currently paused (used to enable the Resume button). */
+function hasPausedStep(steps: RunStep[]): boolean {
+  return steps.some((s) => s.status === "paused");
+}
+
 export function RunbookRunner({
   entitlements,
   onClose,
@@ -340,14 +372,16 @@ export function RunbookRunner({
   entitlements: LocalEntitlements;
   onClose: () => void;
   onToast: (m: string) => void;
-  onGate: (f: SoftGateFeature, proceed: () => void) => void;
+  onGate: (f: SoftGateFeature, proceed: (granted?: boolean) => void) => void;
 }) {
   const [steps, setSteps] = useState(DEFAULT_STEPS);
   const [running, setRunning] = useState(false);
 
   const advance = () => {
     setSteps((prev) => {
-      const idx = prev.findIndex((s) => s.status === "running" || s.status === "pending");
+      const idx = prev.findIndex(
+        (s) => s.status === "running" || s.status === "pending" || s.status === "paused",
+      );
       if (idx < 0) return prev;
       const next = prev.map((s, i) => {
         if (i < idx) return { ...s, status: "done" as const };
@@ -369,14 +403,31 @@ export function RunbookRunner({
     });
   };
 
+  const resume = () => {
+    setSteps((prev) =>
+      prev.map((s) => (s.status === "paused" ? { ...s, status: "running" as const } : s)),
+    );
+    setRunning(true);
+    onToast("Runbook resumed");
+  };
+
   const start = () => {
-    onGate("runbook", () => {
+    onGate("runbook", (granted) => {
+      /*
+       * Gate contract: granted === true means SoftGateModal explicitly cleared.
+       * granted === undefined means the parent's requestGate short-circuited
+       * (gate.ok was already true) — also authorized. Only granted === false
+       * would mean denied, which current code never produces.
+       */
+      if (granted === false) return;
       setSteps(DEFAULT_STEPS.map((s, i) => ({ ...s, status: i === 0 ? "running" : "pending" })));
       setRunning(true);
       publishStatus({ kind: "runbook", message: "Runbook started", source: "operator" });
       onToast("Runbook started");
     });
   };
+
+  const paused = hasPausedStep(steps);
 
   return (
     <Shell title="Runbook runner" subtitle="Ordered playbook with pause/resume" onClose={onClose}>
@@ -393,6 +444,8 @@ export function RunbookRunner({
               <CheckCircle2 className="size-3.5 text-success" />
             ) : s.status === "running" ? (
               <Rocket className="size-3.5 animate-pulse text-accent" />
+            ) : s.status === "paused" ? (
+              <Lock className="size-3.5 text-need" />
             ) : (
               <Circle className="size-3.5 text-subtle" />
             )}
@@ -419,6 +472,7 @@ export function RunbookRunner({
         </button>
         <button
           type="button"
+          disabled={!running}
           onClick={() => {
             setRunning(false);
             setSteps((s) =>
@@ -426,16 +480,35 @@ export function RunbookRunner({
             );
             onToast("Runbook paused");
           }}
-          className="rounded-md border border-border px-3 py-2 font-mono text-[11px] text-muted"
+          className="rounded-md border border-border px-3 py-2 font-mono text-[11px] text-muted disabled:opacity-40"
         >
           Pause
+        </button>
+        <button
+          type="button"
+          disabled={!paused}
+          onClick={resume}
+          className="rounded-md border border-accent/40 bg-accent-dim px-3 py-2 font-mono text-[11px] text-accent disabled:opacity-40"
+        >
+          Resume
         </button>
       </div>
     </Shell>
   );
 }
 
-/* ─── Live conflict heat map ─── */
+/**
+ * Live conflict heat map.
+ *
+ * Heat formula per path:
+ *   heat = ownerCount + workingCount
+ * where ownerCount is the number of panes claiming the path and workingCount
+ * is how many of those panes are currently in the "working" status. Higher
+ * heat means more concurrent write pressure on the path.
+ *
+ * Results are sorted hottest-first so the operator sees the worst overlap
+ * at the top of the list.
+ */
 export function ConflictHeatMap({
   panes,
   onClose,
@@ -452,9 +525,12 @@ export function ConflictHeatMap({
         const key = path;
         const cur = map.get(key) ?? { path, panes: [], heat: 0 };
         cur.panes.push(p);
-        cur.heat = cur.panes.length + (p.status === "working" ? 1 : 0);
         map.set(key, cur);
       }
+    }
+    for (const cur of map.values()) {
+      const workingCount = cur.panes.filter((p) => p.status === "working").length;
+      cur.heat = cur.panes.length + workingCount;
     }
     return [...map.values()].sort((a, b) => b.heat - a.heat);
   }, [panes]);
@@ -541,7 +617,10 @@ export function SessionTimeline({ onClose }: { onClose: () => void }) {
   );
 }
 
-/* ─── Org MCP policy ─── */
+/**
+ * Org MCP policy panel — approved server allowlist for Team-plan seats.
+ * Persisted in localStorage; operators cannot bind MCP for other users.
+ */
 const ORG_MCP_KEY = "hr-ade-org-mcp-v1";
 
 export function OrgMcpPolicy({
@@ -553,7 +632,7 @@ export function OrgMcpPolicy({
   entitlements: LocalEntitlements;
   onClose: () => void;
   onToast: (m: string) => void;
-  onGate: (f: SoftGateFeature, proceed: () => void) => void;
+  onGate: (f: SoftGateFeature, proceed: (granted?: boolean) => void) => void;
 }) {
   const [allowed, setAllowed] = useState<string[]>(() => {
     try {
@@ -645,7 +724,10 @@ export function OrgMcpPolicy({
   );
 }
 
-/* ─── Shared team inbox ─── */
+/**
+ * Shared team inbox — Team-plan attention queue with handoff-to-teammate.
+ * Blocked/error/needs_input panes surface here for team triage.
+ */
 export function SharedTeamInbox({
   panes,
   workspaces,
@@ -661,7 +743,7 @@ export function SharedTeamInbox({
   onJump: (id: string) => void;
   onClose: () => void;
   onToast: (m: string) => void;
-  onGate: (f: SoftGateFeature, proceed: () => void) => void;
+  onGate: (f: SoftGateFeature, proceed: (granted?: boolean) => void) => void;
 }) {
   const items = panes.filter(
     (p) =>

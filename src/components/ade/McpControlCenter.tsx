@@ -1,6 +1,14 @@
 /**
- * MCP Control Center — single config location for all harnesses.
- * Registry · bindings matrix · presets · export pack
+ * MCP Control Center — UI for the single MCP configuration source.
+ *
+ * Four tabs:
+ * - **Servers** — per-server status, transport, tool list, enable/disable.
+ * - **Bindings** — harness × preset matrix with mode selector (inherit /
+ *   preset / custom); edits persist to localStorage via `saveMcpConfig`.
+ * - **Presets** — named server groups; create / edit / delete.
+ * - **Export** — JSON pack (`ade-mcp-pack/v1`) for handoff or CI injection.
+ *
+ * Config shape: {@link McpConfigState} in `mcpConfig.ts`.
  */
 import { useMemo, useState } from "react";
 import {

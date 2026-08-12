@@ -1,5 +1,31 @@
+/**
+ * PaneGrid — the fleet layout renderer.
+ *
+ * Layout math: packWorkspace() (layout.ts) splits panes into pins (left column),
+ * focus rows (main area, 2-wide), and stack overflow (bottom tray). Edge-resize
+ * uses pointer events with MIN_WEIGHT floor to prevent collapsed slots.
+ *
+ * Drag contract:
+ *   All pane DnD uses PANE_DND_MIME (exported below). Both intra-grid reorder
+ *   and sidebar tree drops read this MIME type from DataTransfer, with
+ *   "text/plain" as fallback for cross-browser compat.
+ *
+ * Settings consumed:
+ *   - confirmClose: gates the close confirmation dialog. When off and the
+ *     pane has no destructive risk (no worktree, clean git), close is
+ *     immediate. Destructive closes always show the dialog.
+ *   - autoArrange: gates the auto-arrange button. When off, the button
+ *     shows a toast explaining the setting is disabled.
+ *
+ * Boot fix (do NOT remove):
+ *   TerminalView is lazy-loaded with Suspense boundary. Static import of
+ *   xterm (CJS, DOM-only) would crash SSR — see PRODUCTIONIZATION-PLAN.md §1.
+ */
 import {
+  lazy,
+  Suspense,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -11,41 +37,81 @@ import {
 } from "react";
 import { GripVertical, LayoutGrid, Pin } from "lucide-react";
 import { ClosePaneDialog, type CloseConfirmResult } from "./ClosePaneDialog";
+import { useSettings } from "../../lib/settings";
 
+import { subscribeHostEvents } from "../../lib/agent-bridge";
+import { resolveHarness } from "./harnesses";
 import { RolePill, StatusPill, TelemetryChip } from "./badges";
 import { layoutMathBlurb, packWorkspace } from "./layout";
 import { PaneMenu } from "./PaneMenu";
+// Lazy boundary: TerminalView pulls in xterm (CJS, DOM-only). Static import
+// here would evaluate it during SSR and break the fleet route — keep lazy.
+const TerminalView = lazy(() =>
+  import("./TerminalView").then((m) => ({ default: m.TerminalView })),
+);
 import type { Pane, Role, Workspace } from "./types";
 
-const PANE_MIME = "application/x-pane-slot";
+/**
+ * Unified drag-and-drop MIME type for pane transfers.
+ * Used by both PaneGrid (intra-grid reorder) and CommandCenter sidebar
+ * (tree-to-workspace moves). Import this constant — do not redefine locally.
+ */
+export const PANE_DND_MIME = "application/x-harness-pane";
 const MIN_WEIGHT = 0.35;
 
+/** Honest attach banner — static chrome only, no canned telemetry lines. */
 function scrollbackFor(pane: Pane): string[] {
   const role = pane.role === "none" ? "agent" : pane.role;
+  const cmd = resolveHarness(pane.harness)?.cmd ?? pane.harness;
   const lines = [
-    `$ agent attach ${pane.id} --role ${role}`,
-    `[${pane.harness}] worktree ${pane.worktree}`,
-    `branch ${pane.branch} · telemetry ${pane.telemetry}`,
+    `\x1b[90m$ ${cmd} · pane ${pane.id} · role ${role}\x1b[0m`,
+    `\x1b[90m[${pane.harness}] worktree ${pane.worktree}\x1b[0m`,
+    `\x1b[90mbranch ${pane.branch} · telemetry ${pane.telemetry}\x1b[0m`,
   ];
-  if (pane.role === "coordinator") {
-    lines.push("", "Watcher armed: 30s poll.", "• All lanes committed. Integrating…");
+  if (pane.status === "error") {
+    // Surface the spawn / tool failure text so the operator doesn't see a
+    // silent black pane when the letter E is showing in the header.
+    const reason = pane.lastToolFailure ?? pane.attention ?? "unknown error";
+    lines.push(`\x1b[31mspawn failed: ${reason}\x1b[0m`);
   } else if (pane.status === "needs_input") {
-    lines.push("", `> needs_input: ${pane.attention ?? "awaiting operator"}`);
+    lines.push(`\x1b[33m> needs_input: ${pane.attention ?? "awaiting operator"}\x1b[0m`);
+  } else if (pane.attention) {
+    lines.push(`\x1b[33mwarn: ${pane.attention}\x1b[0m`);
   } else if (pane.status === "blocked") {
-    lines.push("", `blocked: ${pane.attention ?? pane.lastToolFailure ?? "waiting"}`);
+    lines.push(`\x1b[31mblocked: ${pane.attention ?? pane.lastToolFailure ?? "waiting"}\x1b[0m`);
   } else {
     lines.push(
-      "",
-      `Lane task on ${pane.harness}…`,
-      pane.ownedPaths?.length ? `owned: ${pane.ownedPaths.join(", ")}` : "owned: (none)",
+      pane.ownedPaths?.length ? `\x1b[90mowned: ${pane.ownedPaths.join(", ")}\x1b[0m` : "\x1b[90mowned: (none)\x1b[0m",
       pane.mcpServerIds?.length
-        ? `mcp: ${pane.mcpServerIds.length} servers · ${(pane.mcpToolNames ?? []).slice(0, 4).join(", ")}${(pane.mcpToolNames?.length ?? 0) > 4 ? "…" : ""}`
-        : "mcp: (binding at spawn)",
-      "Worked for 21s · hooks 2/1",
-
+        ? `\x1b[90mmcp: ${pane.mcpServerIds.length} servers · ${(pane.mcpToolNames ?? []).slice(0, 4).join(", ")}${(pane.mcpToolNames?.length ?? 0) > 4 ? "…" : ""}\x1b[0m`
+        : "\x1b[90mmcp: (binding at spawn)\x1b[0m",
     );
   }
   return lines;
+}
+
+/** Seconds since last real host activity for a pane (pty_output / lifecycle). */
+function useLiveAge(paneId: string): number | null {
+  const [age, setAge] = useState<number | null>(null);
+  const lastRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const unsub = subscribeHostEvents((ev) => {
+      if (ev.paneId !== paneId) return;
+      if (ev.kind === "pty_output" || ev.kind === "spawn_running" || ev.kind === "needs_input") {
+        lastRef.current = Date.now();
+      }
+    });
+    const t = window.setInterval(() => {
+      setAge(lastRef.current ? Math.max(0, Math.round((Date.now() - lastRef.current) / 1000)) : null);
+    }, 2000);
+    return () => {
+      unsub();
+      window.clearInterval(t);
+    };
+  }, [paneId]);
+
+  return age;
 }
 
 function statusBorder(status: Pane["status"]): string {
@@ -90,6 +156,7 @@ type PaneActions = {
   onRequestClose: (id: string) => void;
   onToast: (msg: string) => void;
   onOpenMcp?: (paneId: string) => void;
+  onReply: (paneId: string, text: string) => void;
 };
 
 function useEdgeResize(
@@ -156,8 +223,18 @@ function AgentPaneCard({
   onToggleZoom?: () => void;
   actions: PaneActions;
 }) {
-  const lines = useMemo(() => scrollbackFor(pane), [pane]);
+  const banner = useMemo(() => scrollbackFor(pane), [pane]);
+  const liveAge = useLiveAge(pane.id);
+  const { wrapCode } = useSettings();
+  const [reply, setReply] = useState("");
   const [dragOver, setDragOver] = useState(false);
+
+  const sendReply = () => {
+    const text = reply.trim();
+    if (!text) return;
+    actions.onReply(pane.id, text);
+    setReply("");
+  };
 
   return (
     <article
@@ -167,13 +244,13 @@ function AgentPaneCard({
           e.preventDefault();
           return;
         }
-        e.dataTransfer.setData(PANE_MIME, pane.id);
+        e.dataTransfer.setData(PANE_DND_MIME, pane.id);
         e.dataTransfer.setData("text/plain", pane.id);
         e.dataTransfer.effectAllowed = "move";
       }}
       onDragOver={(e: DragEvent) => {
         if (
-          !e.dataTransfer.types.includes(PANE_MIME) &&
+          !e.dataTransfer.types.includes(PANE_DND_MIME) &&
           !e.dataTransfer.types.includes("text/plain")
         ) {
           return;
@@ -186,7 +263,7 @@ function AgentPaneCard({
         e.preventDefault();
         setDragOver(false);
         const id =
-          e.dataTransfer.getData(PANE_MIME) || e.dataTransfer.getData("text/plain");
+          e.dataTransfer.getData(PANE_DND_MIME) || e.dataTransfer.getData("text/plain");
         if (id && id !== pane.id) onDropOn(pane.id, id);
       }}
       onClick={onSelect}
@@ -224,7 +301,7 @@ function AgentPaneCard({
           </span>
         )}
         <span className="ml-auto flex items-center gap-0.5">
-          <TelemetryChip state={pane.telemetry} />
+          <TelemetryChip state={pane.telemetry} liveAgeSec={liveAge} />
           <span className="font-mono text-[10px] text-subtle">({statusLetter(pane.status)})</span>
           <PaneMenu
             pane={pane}
@@ -241,43 +318,36 @@ function AgentPaneCard({
         </span>
       </header>
 
-      <div
-        className={`min-h-0 flex-1 overflow-auto bg-bg/80 px-2.5 py-2 font-mono leading-relaxed text-muted ${
-          compact ? "text-[10px]" : "text-[11px]"
-        }`}
-      >
-        {lines.map((line, i) => (
-          <div
-            key={i}
-            className={
-              line.startsWith(">")
-                ? "text-need"
-                : line.startsWith("•")
-                  ? "text-fg/90"
-                  : line.startsWith("$")
-                    ? "text-subtle"
-                    : ""
-            }
-          >
-            {line || "\u00a0"}
-          </div>
-        ))}
-        <div className="mt-2 text-accent">
-          ▌ <span className="animate-pulse text-subtle">_</span>
-        </div>
+      <div className="min-h-0 flex-1 bg-bg/80">
+        <Suspense fallback={null}>
+          <TerminalView
+            paneId={pane.id}
+            banner={banner}
+            fontSize={compact ? 10 : 11}
+            wrapCode={wrapCode}
+          />
+        </Suspense>
       </div>
 
       <footer className="shrink-0 border-t border-border bg-elevated/50 px-2 py-1">
         {pane.status === "needs_input" || pane.status === "blocked" ? (
           <div className="flex gap-1.5">
             <input
+              value={reply}
+              onChange={(e) => setReply(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") sendReply();
+              }}
               onClick={(e) => e.stopPropagation()}
               placeholder="Reply…"
               className="min-w-0 flex-1 rounded-sm border border-border bg-surface px-2 py-1 font-mono text-[10px] text-fg focus:border-accent focus:outline-none"
             />
             <button
               type="button"
-              onClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                sendReply();
+              }}
               className="rounded-sm bg-accent px-2 py-1 font-mono text-[10px] font-semibold text-accent-fg"
             >
               Send
@@ -362,6 +432,7 @@ export function PaneGrid({
   onClose,
   onToast,
   onPromoteStack,
+  onReply,
   onOpenMcp,
 }: {
   panes: Pane[];
@@ -377,6 +448,7 @@ export function PaneGrid({
   onClose: (id: string) => void | Promise<CloseConfirmResult | void>;
   onToast: (msg: string) => void;
   onPromoteStack: (paneId: string) => void;
+  onReply: (paneId: string, text: string) => void;
   onOpenMcp?: (paneId: string) => void;
 }) {
   const [splitPct, setSplitPct] = useState(40);
@@ -385,18 +457,40 @@ export function PaneGrid({
   const [weights, setWeights] = useState<Record<string, number>>({});
   const [pendingCloseId, setPendingCloseId] = useState<string | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
+  const { confirmClose, autoArrange: autoArrangeSetting } = useSettings();
 
   const onEdgeResize = useEdgeResize(weights, setWeights);
   const weightOf = (id: string) => weights[id] ?? 1;
+
+  /**
+   * onRequestClose handler — gates on confirmClose setting.
+   * When confirmClose is off AND the pane has no destructive risk (no worktree,
+   * clean git tree), skip the dialog and call onClose directly. Otherwise,
+   * always show the dialog to prevent accidental data loss.
+   */
+  const handleRequestClose = useCallback(
+    (paneId: string) => {
+      const pane = panes.find((p) => p.id === paneId);
+      const hasDestructiveRisk =
+        pane?.worktree || pane?.gitClean === false;
+      if (!confirmClose && !hasDestructiveRisk) {
+        void onClose(paneId);
+        return;
+      }
+      setPendingCloseId(paneId);
+    },
+    [panes, confirmClose, onClose],
+  );
 
   const actions: PaneActions = {
     workspaces,
     onRename,
     onTogglePin,
     onMoveToWorkspace,
-    onRequestClose: setPendingCloseId,
+    onRequestClose: handleRequestClose,
     onToast,
     onOpenMcp,
+    onReply,
   };
 
   const layout = useMemo(
@@ -409,7 +503,16 @@ export function PaneGrid({
   const stackSlots = layout.stack;
   const pendingPane = panes.find((p) => p.id === pendingCloseId) ?? null;
 
+  /**
+   * autoArrange — reorder panes: pins left, attention first, equal weights.
+   * Gated by the autoArrange setting from useSettings(). When off, the
+   * button shows a toast explaining the setting is disabled.
+   */
   const autoArrange = () => {
+    if (!autoArrangeSetting) {
+      onToast("Auto-arrange disabled in settings");
+      return;
+    }
     const pins = panes.filter((p) => p.pinned || p.role === "coordinator");
     const attention = panes.filter(
       (p) =>

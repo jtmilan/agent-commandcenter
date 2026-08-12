@@ -1,12 +1,30 @@
 /**
- * Session handoff pack — refined markdown format (v2)
+ * Session handoff pack — structured markdown export (handoff-md/v2).
+ *
+ * buildHandoffMarkdown() produces a self-contained markdown document the
+ * next operator session can read cold to resume work. The output always
+ * includes these required sections in order:
+ *
+ *   1. Header table — generated timestamp, pack id, format version, pane counts
+ *   2. Attention queue — blocked/error/needs_input panes with workspace + branch
+ *   3. Fleet by workspace — per-workspace tables of all panes with role, status, etc.
+ *   4. Multi-agent conflicts (optional) — path/branch/role/dirty/MCP conflicts
+ *   5. MCP handoff section (optional) — server bindings and policy notes
+ *   6. Merge gate snapshot — dry-run result + full check table
+ *   7. Proposed merge order (optional) — ordered lane merge steps
+ *   8. Next operator checklist — restore/import/clear/resolve/re-run/execute
+ *   9. Restore hints — workspace paths for quick re-open
+ *
+ * Pure function — no side effects, safe to call from useMemo.
  */
 
 import { evaluateMergeGate, collectConflicts } from "./mergeGate";
 import { buildMcpHandoffSection } from "./mcpConfig";
 import type { Pane, Workspace } from "./types";
 
+/** Options for handoff markdown generation. All sections default to included. */
 export interface HandoffOptions {
+  /** Operator note inserted after the header table. */
   note?: string;
   focusWorkspaceId?: string;
   includeMergePlan?: boolean;

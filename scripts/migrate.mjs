@@ -4,15 +4,21 @@
  *
  * Runs during `npm run build` — on every Vercel deploy — applying pending files
  * in ../migrations to DATABASE_URL. Each file is applied in one transaction and
- * recorded in a `_migrations` table, so it runs once and is safe to re-run.
+ * recorded (with its sha256) in a `_migrations` table, so it runs once and is
+ * safe to re-run. Modifying an already-applied file is rejected with an error
+ * (tamper/drift guard, parity with src/lib/db.ts) — add a NEW migration instead.
  *
  * No DATABASE_URL (local / preview builds) -> skip; the PGLite fallback applies
  * the same files at startup instead (see src/lib/db.ts).
  */
+import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import pg from "pg";
+
+/** sha256 hex of a migration file — recorded in _migrations.checksum. */
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {
@@ -31,8 +37,13 @@ async function main() {
     await client.query(
       "CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
     );
-    const applied = new Set(
-      (await client.query("SELECT name FROM _migrations")).rows.map((r) => r.name),
+    await client.query(
+      "ALTER TABLE _migrations ADD COLUMN IF NOT EXISTS checksum TEXT",
+    );
+    const applied = new Map(
+      (await client.query("SELECT name, checksum FROM _migrations")).rows.map(
+        (r) => [r.name, r.checksum],
+      ),
     );
 
     let files;
@@ -45,13 +56,29 @@ async function main() {
 
     let count = 0;
     for (const name of files) {
-      if (applied.has(name)) continue;
       const text = await readFile(join(migrationsDir, name), "utf8");
+      const checksum = sha256(text);
+      const prior = applied.get(name);
+      if (prior !== undefined) {
+        // Tamper/drift guard: an applied migration must never change in place.
+        // Rows applied before checksums existed carry NULL and are accepted.
+        if (prior && prior !== checksum) {
+          throw new Error(
+            `migration ${name} was modified after being applied ` +
+              `(recorded ${prior.slice(0, 12)}…, file ${checksum.slice(0, 12)}…). ` +
+              "Restore the original file or add a NEW migration.",
+          );
+        }
+        continue;
+      }
       try {
         await client.query("BEGIN");
         // pg's simple-query protocol runs a whole multi-statement file at once.
         await client.query(text);
-        await client.query("INSERT INTO _migrations (name) VALUES ($1)", [name]);
+        await client.query("INSERT INTO _migrations (name, checksum) VALUES ($1, $2)", [
+          name,
+          checksum,
+        ]);
         await client.query("COMMIT");
       } catch (err) {
         console.error(`[migrate] error applying ${name}`);

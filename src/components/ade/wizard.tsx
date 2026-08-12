@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Cable,
   Check,
@@ -11,6 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { isDesktopHost } from "../../lib/agent-bridge";
 import {
   loadMcpConfig,
   resolveBindingServersForHarnessName,
@@ -112,6 +113,13 @@ type Props = {
   open: boolean;
   onClose: () => void;
   onCreate: (result: WizardResult) => void;
+  /** When set, wizard appends agents to this workspace instead of a new one. */
+  appendTarget?: Workspace | null;
+  /**
+   * Optional toast callback for transient messages (e.g. folder-picker
+   * unavailable). When omitted, browse-button feedback is silently skipped.
+   */
+  onToast?: (message: string) => void;
 };
 
 function folderName(path: string) {
@@ -133,10 +141,17 @@ function defaultSlotMcp(harness: string): Pick<AgentSlot, "mcpMode" | "mcpPreset
   return { mcpMode: "preset", mcpPresetId: fromHarness };
 }
 
-export function WorkspaceWizard({ open, onClose, onCreate }: Props) {
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
-  const [name, setName] = useState("");
-  const [folder, setFolder] = useState(RECENT_FOLDERS[0] ?? "");
+export function WorkspaceWizard({ open, onClose, onCreate, appendTarget, onToast }: Props) {
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(appendTarget ? 2 : 1);
+  const [name, setName] = useState(appendTarget?.name ?? "");
+  const [folder, setFolder] = useState(appendTarget?.path ?? RECENT_FOLDERS[0] ?? "");
+
+  useEffect(() => {
+    if (!open) return;
+    setStep(appendTarget ? 2 : 1);
+    setName(appendTarget?.name ?? "");
+    setFolder(appendTarget?.path ?? RECENT_FOLDERS[0] ?? "");
+  }, [open, appendTarget]);
   const [slots, setSlots] = useState<AgentSlot[]>(() =>
     RECIPES[2]!.agents.map((a, i) => ({
       id: `s-${i}`,
@@ -152,6 +167,44 @@ export function WorkspaceWizard({ open, onClose, onCreate }: Props) {
   const [globalMcpPreset, setGlobalMcpPreset] = useState(() => loadMcpConfig().defaultPresetId);
 
   const mcpCfg = useMemo(() => loadMcpConfig(), [step, slots, globalMcpPreset]);
+
+  /**
+   * Browse-button handler (step 1).
+   *
+   * The Tauri dialog plugin (`@tauri-apps/plugin-dialog`) is *not* a declared
+   * dependency of this package — builds that ship the plugin expose it on the
+   * Tauri IPC global at runtime.  We attempt to reach it via
+   * `window.__TAURI__.dialog` when present; when the plugin is missing the
+   * access throws and we surface an honest toast.  The text input above
+   * remains the manual-path fallback.
+   *
+   * Hooks-order note: this useCallback lives ABOVE the `if (!open) return null`
+   * early return — moving it below would make the hook count depend on `open`
+   * and violate the rules of hooks.
+   */
+  const handleBrowse = useCallback(async () => {
+    if (!isDesktopHost()) {
+      onToast?.("Folder picker requires the desktop app");
+      return;
+    }
+    try {
+      // Runtime reach for the Tauri dialog plugin (not a typed dep).
+      const tauriGlobal = (window as unknown as Record<string, unknown>).__TAURI__ as
+        | { dialog?: { open: (opts: { directory: boolean; multiple: boolean }) => Promise<string | string[] | null> } }
+        | undefined;
+      if (!tauriGlobal?.dialog) {
+        onToast?.("Folder picker unavailable in this build");
+        return;
+      }
+      const picked = await tauriGlobal.dialog.open({ directory: true, multiple: false });
+      if (typeof picked === "string" && picked.length > 0) {
+        setFolder(picked);
+      }
+    } catch {
+      // Plugin not reachable in this build — surface honest feedback.
+      onToast?.("Folder picker unavailable in this build");
+    }
+  }, [onToast]);
 
   if (!open) return null;
 
@@ -217,7 +270,8 @@ export function WorkspaceWizard({ open, onClose, onCreate }: Props) {
   };
 
   const create = () => {
-    const id = `ws-${Date.now()}`;
+    const ts = Date.now().toString(36).slice(-4);
+    const id = appendTarget?.id ?? `ws-${Date.now()}`;
     const harnesses = Array.from(new Set(slots.map((s) => s.harness)));
     const workspace: Workspace = {
       id,
@@ -232,14 +286,15 @@ export function WorkspaceWizard({ open, onClose, onCreate }: Props) {
         presetId: s.mcpPresetId,
       });
       return {
-        id: `p-${id}-${i}`,
+        id: `p-${id}-${ts}-${i}`,
         workspaceId: id,
         name: `${s.harness}-${s.role === "none" ? i + 1 : s.role}`,
         harness: s.harness,
         role: s.role,
-        status: i === 0 ? "working" : "idle",
-        branch: "main",
-        worktree: `.agent-teams-worktrees/${s.harness}-${i + 1}`,
+        status: "starting",
+        // Unique suffix so reruns never reattach a stale worktree/branch.
+        branch: `ade/${s.harness}-${ts}-${i + 1}`,
+        worktree: `.agent-teams-worktrees/${s.harness}-${ts}-${i + 1}`,
         telemetry: "live",
         gitClean: true,
         cpu: 2 + i,
@@ -346,6 +401,7 @@ export function WorkspaceWizard({ open, onClose, onCreate }: Props) {
                 <input
                   id="ws-name"
                   value={name}
+                  disabled={Boolean(appendTarget)}
                   onChange={(e) => setName(e.target.value)}
                   placeholder={`defaults to “${folderName(folder)}”`}
                   className="mt-1 w-full rounded-md border border-border bg-elevated px-3 py-2.5 font-mono text-sm text-fg placeholder:text-subtle focus:border-accent focus:outline-none"
@@ -359,13 +415,21 @@ export function WorkspaceWizard({ open, onClose, onCreate }: Props) {
                   <input
                     id="ws-folder"
                     value={folder}
+                    disabled={Boolean(appendTarget)}
                     onChange={(e) => setFolder(e.target.value)}
                     className="min-w-0 flex-1 rounded-md border border-border bg-elevated px-3 py-2.5 font-mono text-sm text-fg focus:border-accent focus:outline-none"
                   />
                   <button
                     type="button"
+                    onClick={() => {
+                      void handleBrowse();
+                    }}
                     className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-elevated px-3 py-2 text-xs font-medium text-muted hover:text-fg"
-                    title="Native folder picker in real app"
+                    title={
+                      isDesktopHost()
+                        ? "Open native folder picker"
+                        : "Folder picker requires the desktop app"
+                    }
                   >
                     <FolderOpen className="size-3.5" />
                     Browse

@@ -1,5 +1,31 @@
 /**
  * Honest status bus — pane events with source provenance.
+ *
+ * Contract
+ * --------
+ * Event kinds: spawn | status | tool_fail | needs_input | merge | worktree |
+ *   credit | mission | conflict | runbook | system.
+ *
+ * Producers (who publishes):
+ *   - agent-bridge (spawn, status, tool_fail, needs_input from PTY/hooks)
+ *   - mergeGate / handoff (merge, conflict)
+ *   - entitlementsClient (credit, system)
+ *   - operator UI (runbook, mission, system)
+ *
+ * Consumers (who subscribes):
+ *   - CommandCenter timeline / toast pipeline
+ *   - Monitoring tab live feed
+ *   - Debug / audit log sinks
+ *
+ * Guarantees:
+ *   - Listeners are invoked in subscription order.
+ *   - Each listener call is wrapped in try/catch so one throwing subscriber
+ *     never aborts the fan-out for the remaining listeners.
+ *   - publishStatus iterates a snapshot of the listener set, so a subscriber
+ *     that unsubscribes (or re-subscribes) during emit does not affect the
+ *     current dispatch.
+ *   - History is bounded (MAX = 400); oldest entries are dropped.
+ *
  * Never invent "live" for state_blind harnesses.
  */
 
@@ -43,11 +69,21 @@ const listeners = new Set<Listener>();
 const history: StatusEvent[] = [];
 const MAX = 400;
 
+/**
+ * Register a listener. Returns an unsubscribe function.
+ * Safe to call during an in-flight publish — the current dispatch uses a
+ * snapshot taken before iteration began.
+ */
 export function subscribeStatus(fn: Listener): () => void {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
 
+/**
+ * Publish an event to every subscribed listener.
+ * One throwing listener must not blind the rest: each invocation is guarded
+ * and the listener set is snapshotted before iteration.
+ */
 export function publishStatus(
   partial: Omit<StatusEvent, "id" | "at"> & { id?: string; at?: string },
 ): StatusEvent {
@@ -64,7 +100,14 @@ export function publishStatus(
   };
   history.unshift(ev);
   if (history.length > MAX) history.length = MAX;
-  for (const fn of listeners) fn(ev);
+  const snapshot = Array.from(listeners);
+  for (const fn of snapshot) {
+    try {
+      fn(ev);
+    } catch {
+      /* Swallow — one bad subscriber must not abort the fan-out. */
+    }
+  }
   return ev;
 }
 

@@ -2,6 +2,8 @@
  * Canonical harness registry — mirrors harness-ready `ui/src/lib/agentTypes.js`
  * plus capability notes from HANDOFF / P0-ALIGNMENT (state_blind, etc.).
  */
+import type { Role } from "./types";
+
 export type HarnessId =
   | "claude-code"
   | "cursor"
@@ -108,22 +110,16 @@ export function resolveHarness(input: string): HarnessDescriptor | undefined {
 }
 
 /** Recipe schema (R-ONBOARD) — versionable local playbook, not a video course. */
-export type RecipeRole =
-  | "none"
-  | "coordinator"
-  | "builder"
-  | "scout"
-  | "reviewer";
-
 export interface RecipeAgent {
   harness: string;
-  role: RecipeRole;
+  role: Role;
   /** Advisory owned-path globs (channel B only) */
   ownedPaths?: string[];
   model?: string;
 }
 
-export interface Recipe {
+/** Named ProductRecipe to avoid colliding with the UI-level Recipe in types.ts. */
+export interface ProductRecipe {
   id: string;
   title: string;
   summary: string;
@@ -138,7 +134,7 @@ export interface Recipe {
  * Product-aligned recipes (R-ONBOARD / F-ONB).
  * Prefill only EXISTS spawn fields: harness, role, repo — not autonomy/priority knobs.
  */
-export const PRODUCT_RECIPES: Recipe[] = [
+export const PRODUCT_RECIPES: ProductRecipe[] = [
   {
     id: "solo-claude",
     title: "Solo Claude",

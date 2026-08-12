@@ -1,5 +1,12 @@
 /**
  * Copy-ready HMAC verification examples for product integration.
+ *
+ * IMPORTANT: These are educational reference constants and code snippets —
+ * NOT runtime configuration. The desktop ADE UI never verifies Stripe
+ * webhooks; only the ade-api server does. Do not import these for live
+ * verification logic; they exist as copy-paste reference for developers
+ * integrating ade-api's webhook endpoint.
+ *
  * Runtime: ade-api only — not imported by Tauri UI for verification.
  */
 

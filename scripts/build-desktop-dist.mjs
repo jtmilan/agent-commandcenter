@@ -14,7 +14,9 @@ const out = join(root, "dist-desktop");
 const staticDir = join(root, ".vercel/output/static");
 
 console.log("[desktop-dist] building frontend…");
-execSync("npm run build", { cwd: root, stdio: "inherit" });
+// build:web = vite only. Never `npm run build` here — that chains db:migrate
+// and can apply live Postgres migrations from a laptop DATABASE_URL.
+execSync("npm run build:web", { cwd: root, stdio: "inherit" });
 
 if (!existsSync(staticDir)) {
   console.error("[desktop-dist] missing .vercel/output/static after build");

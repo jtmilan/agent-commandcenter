@@ -44,7 +44,7 @@ import {
   type GateCheck,
   type PathConflict,
 } from "./mergeGate";
-import { HARNESS_REGISTRY, PRODUCT_RECIPES, type Recipe } from "./harnesses";
+import { HARNESS_REGISTRY, PRODUCT_RECIPES, type ProductRecipe } from "./harnesses";
 import type { Pane, Role, Workspace } from "./types";
 
 export type FeatureId =
@@ -80,7 +80,7 @@ export interface LayoutPreset {
   createdAt: string;
 }
 
-export interface StoredRecipe extends Recipe {
+export interface StoredRecipe extends ProductRecipe {
   custom?: boolean;
   savedAt?: string;
 }

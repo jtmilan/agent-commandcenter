@@ -1,5 +1,17 @@
+/**
+ * Demo/seed data for the ADE operator suite.
+ *
+ * IMPORTANT: This file contains demo fleet, workspace, and recipe fixtures
+ * used to populate the UI for demonstrations and local development. These
+ * are NOT production configurations — real workspace paths, branch names,
+ * and pane states come from the Tauri bridge at runtime.
+ *
+ * The DEMO_FLEET intentionally includes path overlaps (e.g. core/hooks/**
+ * claimed by two builders) to exercise the conflict resolution UI.
+ */
 import type { Pane, Recipe, Workspace } from "./types";
 
+/** Seed workspaces for demo/development. Replace with real paths at runtime. */
 export const WORKSPACES: Workspace[] = [
   {
     id: "ws-harness",
@@ -37,6 +49,7 @@ export const WORKSPACES: Workspace[] = [
   },
 ];
 
+/** Demo recipe templates — curated starter patterns for the recipe library. */
 export const RECIPES: Recipe[] = [
   {
     id: "r-review-trio",
@@ -93,7 +106,7 @@ export const DEMO_FLEET: Pane[] = [
     role: "builder",
     status: "working",
     branch: "rebrand-lane1",
-    worktree: "/tmp/rebrand-lane1",
+    worktree: ".agent-teams-worktrees/rebrand-lane1",
     cpu: 28.1,
     memMb: 510,
     lastToolFailure: null,
@@ -110,7 +123,7 @@ export const DEMO_FLEET: Pane[] = [
     role: "builder",
     status: "working",
     branch: "rebrand-lane2",
-    worktree: "/tmp/rebrand-lane2",
+    worktree: ".agent-teams-worktrees/rebrand-lane2",
     cpu: 22.0,
     memMb: 480,
     queueDepth: 0,
@@ -127,7 +140,7 @@ export const DEMO_FLEET: Pane[] = [
     role: "builder",
     status: "working",
     branch: "rebrand-lane3",
-    worktree: "/tmp/rebrand-lane3",
+    worktree: ".agent-teams-worktrees/rebrand-lane3",
     cpu: 18.0,
     memMb: 430,
     queueDepth: 0,
@@ -143,7 +156,7 @@ export const DEMO_FLEET: Pane[] = [
     role: "builder",
     status: "needs_input",
     branch: "rebrand-lane4",
-    worktree: "/tmp/rebrand-lane4",
+    worktree: ".agent-teams-worktrees/rebrand-lane4",
     attention: "Confirm merge order for lane D",
     cpu: 15.0,
     memMb: 400,
@@ -291,6 +304,7 @@ export const DEMO_FLEET: Pane[] = [
   },
 ];
 
+/** Seed knowledge graph nodes for the memory visualization demo. */
 export const MEMORY_NODES = [
   { id: "n1", label: "auth gates", kind: "decision" as const },
   { id: "n2", label: "spawn contract", kind: "fact" as const },
@@ -299,6 +313,7 @@ export const MEMORY_NODES = [
   { id: "n5", label: "sub-linear pack", kind: "note" as const },
 ];
 
+/** Seed knowledge graph edges pairing MEMORY_NODES by id. */
 export const MEMORY_EDGES: [string, string][] = [
   ["n1", "n2"],
   ["n2", "n3"],

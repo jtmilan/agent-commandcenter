@@ -1,5 +1,23 @@
 /**
- * MCP Control Center — single configuration location for all harnesses.
+ * MCP configuration layer — single source of truth for all harnesses.
+ *
+ * Data model:
+ * - `McpServer` — transport endpoint + tool list + status.
+ * - `McpPreset` — named group of server ids (e.g. "coding", "docs-only").
+ * - `HarnessMcpBinding` — per-harness default: mode (`inherit` | `preset` |
+ *   `custom`) plus preset/server overrides.
+ * - `McpConfigState` — top-level record persisted at localStorage
+ *   `hr-ade-mcp-config-v1`.
+ *
+ * Snapshot semantics ({@link snapshotMcpForHarness}):
+ * A pane receives an immutable MCP snapshot at spawn time.  Mode `"inherit"`
+ * always resolves to the global default preset; `"preset"` resolves a named
+ * preset; `"custom"` uses an explicit server list.  Snapshots decouple the
+ * pane from later config edits (drift is reported by {@link evaluateMcpPolicies}).
+ *
+ * Policy: {@link ROLE_MCP_POLICIES} enforce per-role required/forbidden tools
+ * and server constraints (e.g. scouts cannot bind the browser MCP).
+ *
  * Local-first: browser localStorage in this mock; Tauri would map to
  * project `.mcp.json` / ADE spawn inject.
  */
@@ -355,6 +373,20 @@ export interface PaneMcpSnapshot {
   mcpToolNames: string[];
 }
 
+/**
+ * Build an immutable MCP snapshot for a harness at spawn time.
+ *
+ * Mode resolution semantics:
+ * - `"custom"`  — explicit server list from `override.serverIds` (preferred) or
+ *   the binding's own `serverIds` when the binding itself is custom.
+ * - `"inherit"` — always resolves to `state.defaultPresetId`, regardless of the
+ *   binding's own mode or presetId.  Semantically: "use the global default;
+ *   ignore any per-harness override."  The original implementation fell through
+ *   to `resolveBindingServers` which returned whatever the binding had — wrong
+ *   when the binding was mode `"preset"` with a non-default presetId.
+ * - `"preset"`  — resolve via the override `presetId`, falling back to the
+ *   binding's `presetId`, then `state.defaultPresetId`.
+ */
 export function snapshotMcpForHarness(
   state: McpConfigState,
   harnessName: string,
@@ -363,35 +395,42 @@ export function snapshotMcpForHarness(
   const harnessId = harnessStringToId(harnessName);
   const binding = state.bindings.find((b) => b.harnessId === harnessId);
   const mode = override?.mode ?? binding?.mode ?? "preset";
-  const presetId =
-    override?.presetId ?? binding?.presetId ?? state.defaultPresetId;
 
   let servers: McpServer[];
+  let snapshotPresetId: string | undefined;
+
   if (override?.serverIds) {
-    servers = state.servers.filter((s) => override.serverIds!.includes(s.id) && s.enabled);
-  } else if (mode === "custom" && override?.serverIds == null && binding?.mode === "custom") {
-    servers = state.servers.filter((s) => binding.serverIds.includes(s.id) && s.enabled);
+    // Explicit server id list always wins (custom override from wizard / UI).
+    servers = state.servers.filter(
+      (s) => override.serverIds!.includes(s.id) && s.enabled,
+    );
+  } else if (mode === "custom") {
+    // Custom mode — use binding's custom server ids (empty when no binding).
+    servers = state.servers.filter(
+      (s) => (binding?.serverIds ?? []).includes(s.id) && s.enabled,
+    );
+  } else if (mode === "inherit") {
+    // Inherit — always the global default preset, ignoring per-binding config.
+    const preset = state.presets.find((p) => p.id === state.defaultPresetId);
+    servers = state.servers.filter(
+      (s) => (preset?.serverIds ?? []).includes(s.id) && s.enabled,
+    );
+    snapshotPresetId = state.defaultPresetId;
   } else {
-    // temporary resolve via synthetic state if override preset
-    if (override?.presetId || mode === "preset") {
-      const synthetic: McpConfigState = {
-        ...state,
-        bindings: state.bindings.map((b) =>
-          b.harnessId === harnessId
-            ? { ...b, mode: "preset", presetId: presetId }
-            : b,
-        ),
-      };
-      servers = resolveBindingServers(synthetic, harnessId);
-    } else {
-      servers = resolveBindingServers(state, harnessId);
-    }
+    // Preset mode — resolve the named preset (override > binding > default).
+    const presetId =
+      override?.presetId ?? binding?.presetId ?? state.defaultPresetId;
+    const preset = state.presets.find((p) => p.id === presetId);
+    servers = state.servers.filter(
+      (s) => (preset?.serverIds ?? []).includes(s.id) && s.enabled,
+    );
+    snapshotPresetId = presetId;
   }
 
   const tools = Array.from(new Set(servers.flatMap((s) => s.tools)));
   return {
     mcpServerIds: servers.map((s) => s.id),
-    mcpPresetId: mode === "preset" || mode === "inherit" ? presetId : undefined,
+    mcpPresetId: snapshotPresetId,
     mcpMode: mode,
     mcpToolNames: tools,
   };

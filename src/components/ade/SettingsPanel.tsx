@@ -1,6 +1,11 @@
 /**
- * Settings shell — Appearance (theme cards) + Payments (Billing / Usage)
- * inspired by product settings patterns; subscription is mock + API contract.
+ * Settings shell — Appearance (theme cards) + Behavior (persisted toggles) +
+ * Payments (Billing / Usage). Subscription is mock + API contract.
+ *
+ * Behavior toggles (`wrapCode`, `confirmClose`, `autoArrange`) consume the
+ * pinned `useSettings()` store from `src/lib/settings.ts` (lane U). Changes
+ * persist to localStorage immediately; PaneGrid / ClosePaneDialog / CommandCenter
+ * read the same store directly.
  */
 import { useMemo, useState } from "react";
 import {
@@ -17,6 +22,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { useSettings } from "../../lib/settings";
 import {
   BILLING_API_CONTRACT,
   DEMO_CAMPAIGNS,
@@ -171,9 +177,16 @@ export function SettingsPanel({
 }) {
   const [nav, setNav] = useState<SettingsNav>("appearance");
   const [sub, setSub] = useState<SubscriptionSnapshot>(DEMO_SUBSCRIPTION);
-  const [wrapCode, setWrapCode] = useState(true);
-  const [confirmClose, setConfirmClose] = useState(true);
-  const [autoArrange, setAutoArrange] = useState(true);
+  // Persisted settings from the shared store (lane U contract).
+  // Changes propagate immediately to PaneGrid / ClosePaneDialog / CommandCenter.
+  const {
+    wrapCode,
+    confirmClose,
+    autoArrange,
+    setWrapCode,
+    setConfirmClose,
+    setAutoArrange,
+  } = useSettings();
   const [couponInput, setCouponInput] = useState("");
 
 

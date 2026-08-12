@@ -1,5 +1,11 @@
 /**
- * Per-pane MCP inspector — tools, servers, policy, deep-link to Control Center.
+ * Per-pane MCP inspector — modal overlay showing the pane's effective MCP
+ * configuration.
+ *
+ * Reads the pane's immutable spawn-time snapshot (`mcpServerIds`,
+ * `mcpToolNames`, `mcpMode`, `mcpPresetId`) and evaluates role-based policy
+ * via {@link evaluateMcpPolicies}.  Deep-links to the MCP Control Center for
+ * edits (which take effect on next spawn, not retroactively).
  */
 import { Cable, ExternalLink, Shield, X } from "lucide-react";
 import {

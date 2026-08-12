@@ -65,22 +65,15 @@ npm run dev
 # → http://127.0.0.1:8787/health
 ```
 
-**Smoke API:**
+**Smoke API** (ade-api `ALLOW_DEV_AUTH=1` only — the desktop app must **not** mint these role strings as bearers):
 
 ```bash
 curl -s http://127.0.0.1:8787/health | jq .
 curl -s http://127.0.0.1:8787/v1/entitlements \
   -H 'Authorization: Bearer operator' | jq '.entitlements.planId, .sig[0:16]'
-curl -s -X POST http://127.0.0.1:8787/v1/checkout \
-  -H 'Authorization: Bearer operator' -H 'Content-Type: application/json' \
-  -d '{"planId":"pro"}' | jq .
 ```
 
-| Bearer | Persona |
-|--------|---------|
-| `admin` | Admin console APIs |
-| `operator` / `dev` | Operator (default desktop) |
-| `viewer` | Read-only |
+Desktop boot with no session bearer stays on the **free** tier. Persona (Operator / Admin / Viewer) is a view switch, not an Authorization header.
 
 ---
 
@@ -100,7 +93,6 @@ Optional env (`.env` / shell) so soft-gates hit local API:
 
 ```bash
 export VITE_ADE_API_URL=http://127.0.0.1:8787
-export VITE_ENTITLEMENTS_VERIFY_SECRET=dev-only-change-me
 npm run dev
 ```
 
@@ -264,6 +256,19 @@ npm run build
 | Stripe | HMAC path ready; live Checkout Session create still stub without full Stripe wiring |
 | Icons / first tauri build | May need icon assets on clean machine |
 | Multi-OS | macOS primary; Win/Linux later |
+| ade-api admin endpoints | AdminConsole calls real `/v1/admin/*` routes; endpoints that don't exist yet in ade-api surface an explicit 'endpoint missing' error — never fake success |
+| E2E smoke | `npm run test:e2e` needs `npx playwright install chromium` once (browsers not bundled) |
+
+## 8.1 Productionization status (2026-08-06 fleet review + 2026-08-12 PR gate)
+
+Fixed this pass (full detail in `PRODUCTIONIZATION-PLAN.md` + `FLEET-FINDINGS.json`):
+
+- **Demo-not-loading root cause**: CJS named import of `@xterm/xterm` broke SSR — fixed (dynamic import + lazy boundary); `TerminalView.tsx` staged in git.
+- **Test infra**: vitest + playwright runners, `npm test` / `test:e2e` / `test:smoke`, 120+ unit tests, e2e smoke from §5.
+- **Rust host**: shutdown kill-all, reaper store/fd cleanup, single exit-event source, symlink-safe path checks, spawn concurrency cap, strict CSP, `beforeBuildCommand` no longer chains DB migrations.
+- **Security**: hardcoded OAuth secret deleted (rotate broker-side!), client-side HMAC verification removed, fail-closed entitlement gates, persona no longer mints an API bearer, AdminConsole wired to real ade-api calls, host spawn/destroy require a registered root and reject `..` / `rm -rf` of the repo root.
+- **Persistence**: PGLite persists to `.data/pglite` (or `ADE_DATA_DIR`) in the **Node/preview** path; migrations 0002–0007 exist. Packaged Tauri serves `dist-desktop` (static webview shell). Fleet state is still React memory until a host DB lands — do not treat 0002–0007 as desktop persistence.
+- **UX**: settings persist + propagate, wizard Browse honest fallback, heat map math, runbook resume, demo-load error honesty, close-safety guards.
 
 ---
 

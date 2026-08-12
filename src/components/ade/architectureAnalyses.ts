@@ -1,6 +1,13 @@
 /**
- * Five skill-tagged analyses: Tauri plugins + webhook security
- * Synthesized for ADE / harness-ready product incorporation.
+ * Five skill-tagged architecture analyses for ADE incorporation.
+ *
+ * Each analysis carries a skill-set attribution (Rust, TypeScript, security,
+ * reliability) and a concrete product-action checklist.  Displayed in the
+ * SettingsPanel Architecture section and exported as a markdown pack via
+ * {@link buildArchitectureMarkdown}.
+ *
+ * Topics: Tauri v2 plugin architecture, IPC trust boundaries, Stripe webhook
+ * HMAC verification, reliability/error budgets, entitlements bridge design.
  */
 
 export interface SkillTaggedAnalysis {
